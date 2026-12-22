@@ -2,6 +2,7 @@ import os
 import sqlite3
 import time
 from collections import defaultdict, deque
+from datetime import datetime, timezone, timedelta
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -148,26 +149,26 @@ async def start(update, context):
     if rows:
         for i in range(0, len(rows), 2):
             row = [
-                InlineKeyboardButton(text, url=url)
+                InlineKeyboardButton(text, url=url, api_kwargs={"style": "primary"})
                 for text, url in rows[i:i + 2]
             ]
             keyboard.append(row)
     else:
         keyboard = [
             [
-                InlineKeyboardButton("👋 Set Welcome", callback_data="start_welcome"),
-                InlineKeyboardButton("📖 Full Guide", callback_data="start_guide"),
+                InlineKeyboardButton("👋 Set Welcome", callback_data="start_welcome", api_kwargs={"style": "success"}),
+                InlineKeyboardButton("📖 Full Guide", callback_data="start_guide", api_kwargs={"style": "primary"}),
             ],
             [
-                InlineKeyboardButton("📋 View Filters", callback_data="panel_filters"),
-                InlineKeyboardButton("🚀 Features", callback_data="start_features"),
+                InlineKeyboardButton("📋 View Filters", callback_data="panel_filters", api_kwargs={"style": "primary"}),
+                InlineKeyboardButton("🚀 Features", callback_data="start_features", api_kwargs={"style": "success"}),
             ],
             [
-                InlineKeyboardButton("💬 Support", url="https://t.me/teachguru0334y"),
-                InlineKeyboardButton("❓ Help & Info", callback_data="start_help"),
+                InlineKeyboardButton("💬 Support", url="https://t.me/teachguru0334y", api_kwargs={"style": "primary"}),
+                InlineKeyboardButton("❓ Help & Info", callback_data="start_help", api_kwargs={"style": "primary"}),
             ],
             [
-                InlineKeyboardButton("⚠️ Disclaimer", callback_data="start_disclaimer"),
+                InlineKeyboardButton("⚠️ Disclaimer", callback_data="start_disclaimer", api_kwargs={"style": "danger"}),
             ],
         ]
 
@@ -185,8 +186,6 @@ async def start(update, context):
             message,
             reply_markup=reply_markup
         )
-
-
 async def help_command(update, context):
     await update.effective_message.reply_text(
         "📚 Teach Guru Filter Bot\n\n"
@@ -209,7 +208,7 @@ async def help_command(update, context):
         "/delstartbutton ID\n"
         "/startbuttons\n"
         "/movestartbutton from | to\n"
-        "/broadcast message"
+        "/broadcast message (Admin Groups & Channels)"
     )
 
 
@@ -242,6 +241,8 @@ async def guide(update, context):
         "/startbuttons | /delstartbutton ID | /movestartbutton 3 | 1\n"
         "/broadcast Hello everyone! | /stats"
     )
+
+
 async def add_filter(update, context):
     if not await is_admin(update, context):
         return await update.effective_message.reply_text("❌ Admin only.")
@@ -274,8 +275,6 @@ async def delete_filter(update, context):
     await update.effective_message.reply_text(
         "✅ Filter deleted." if a.rowcount or b.rowcount else "❌ Filter not found."
     )
-
-
 async def list_filters(update, context):
     chat_id = update.effective_chat.id
     with db() as conn:
@@ -331,6 +330,8 @@ async def add_media(update, context):
             (update.effective_chat.id, media_type, reply)
         )
     await update.effective_message.reply_text(f"✅ {media_type} reply saved.")
+
+
 async def auto_media(update, context):
     message = update.effective_message
     if not message:
@@ -385,7 +386,9 @@ async def auto_filter(update, context):
 
     for keyword, reply, button_text, button_url in buttons:
         if keyword in text:
-            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton(button_text, url=button_url)]])
+            keyboard = InlineKeyboardMarkup([[
+                InlineKeyboardButton(button_text, url=button_url, api_kwargs={"style": "success"})
+            ]])
             await message.reply_text(reply, reply_markup=keyboard)
             return
     for keyword, reply in rows:
@@ -503,13 +506,52 @@ async def welcome_new_member(update, context):
         return
     old, new = result.old_chat_member, result.new_chat_member
     if old.status in ("left", "kicked") and new.status in ("member", "restricted", "administrator"):
-        row = get_settings(update.effective_chat.id)
-        if row and row[0]:
+        user = new.user
+        name = user.full_name or user.first_name or "Member"
+        username = f"@{user.username}" if user.username else "No Username"
+        user_id = user.id
+
+        ist = timezone(timedelta(hours=5, minutes=30))
+        now = datetime.now(ist)
+        date_str = now.strftime("%d.%m.%y")
+        day_str = now.strftime("%A")
+        time_str = now.strftime("%I:%M:%S %p").lstrip("0")
+
+        caption = (
+            "𝐍𝐞𝐰 𝐌ᴇᴍʙᴇʀ 𝐉ᴏɪɴᴇᴅ\n\n"
+            "𝐖ᴇʟᴄᴏᴍᴇ : \n\n"
+            f"𝐍ᴀᴍᴇ : {name}\n\n"
+            f"𝐔𝐬ᴇʀ : {username}\n\n"
+            f"𝐈'ᴅ 𝐋ɪɴᴋ : `{user_id}`\n\n"
+            f"𝐉ᴏɪɴᴇᴅ 𝐃ᴀᴛᴇ : {date_str}\n\n"
+            f"𝐉ᴏɪɴᴇᴅ 𝐃ᴀʏ : {day_str}\n\n"
+            f"𝐉ᴏɪɴᴇᴅ 𝐓ɪᴍᴇ : {time_str}"
+        )
+
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🤖 BOT", url="https://t.me/Loveguru0334y_bot", api_kwargs={"style": "primary"})],
+            [InlineKeyboardButton("🚩 CHANNEL", url="https://t.me/sellguru0334y", api_kwargs={"style": "success"})],
+            [InlineKeyboardButton("🔧 SUPPORT TEAM", url="https://t.me/teachguru0334y", api_kwargs={"style": "primary"})],
+            [InlineKeyboardButton("📰 TERM & CONDITION", url="https://t.me/teachguru0334y", api_kwargs={"style": "danger"})],
+        ])
+
+        chat_id = update.effective_chat.id
+        if os.path.exists(START_IMAGE):
+            with open(START_IMAGE, "rb") as photo:
+                await context.bot.send_photo(
+                    chat_id=chat_id,
+                    photo=photo,
+                    caption=caption,
+                    reply_markup=keyboard,
+                    parse_mode="Markdown"
+                )
+        else:
             await context.bot.send_message(
-                update.effective_chat.id, row[0].replace("{name}", new.user.first_name)
+                chat_id=chat_id,
+                text=caption,
+                reply_markup=keyboard,
+                parse_mode="Markdown"
             )
-
-
 async def antispam(update, context):
     if not await is_admin(update, context):
         return await update.effective_message.reply_text("❌ Admin only.")
@@ -541,14 +583,16 @@ async def anti_spam_check(update, context):
             await message.delete()
         except Exception:
             pass
+
+
 async def panel(update, context):
     if not await is_admin(update, context):
         return await update.effective_message.reply_text("❌ Admin only.")
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📋 View Filters", callback_data="panel_filters")],
-        [InlineKeyboardButton("📊 Statistics", callback_data="panel_stats")],
-        [InlineKeyboardButton("🔄 Toggle Auto Filter", callback_data="panel_auto")],
-        [InlineKeyboardButton("🛡 Toggle Anti-Spam", callback_data="panel_spam")]
+        [InlineKeyboardButton("📋 View Filters", callback_data="panel_filters", api_kwargs={"style": "primary"})],
+        [InlineKeyboardButton("📊 Statistics", callback_data="panel_stats", api_kwargs={"style": "primary"})],
+        [InlineKeyboardButton("🔄 Toggle Auto Filter", callback_data="panel_auto", api_kwargs={"style": "success"})],
+        [InlineKeyboardButton("🛡 Toggle Anti-Spam", callback_data="panel_spam", api_kwargs={"style": "danger"})]
     ])
     await update.effective_message.reply_text("⚙️ ADMIN CONTROL PANEL", reply_markup=keyboard)
 
@@ -578,9 +622,9 @@ async def panel_callback(update, context):
             "🚀 Teach Guru Bot Features:\n\n"
             "• Auto Text & Button Filters\n"
             "• Media Type Auto-Reply\n"
-            "• Custom Welcome & Anti-Spam\n"
+            "• Stylish Welcome & Anti-Spam\n"
             "• Interactive Admin Panel\n"
-            "• Custom Start Image & Buttons"
+            "• Admin Group/Channel Broadcast"
         )
     elif query.data == "start_disclaimer":
         await query.answer()
@@ -615,8 +659,6 @@ async def panel_callback(update, context):
         with db() as conn:
             conn.execute("UPDATE settings SET antispam=? WHERE chat_id=?", (new_value, chat_id))
         await query.message.reply_text("🛡 Anti-spam ON" if new_value else "⛔ Anti-spam OFF")
-
-
 async def stats(update, context):
     if not is_owner(update):
         return await update.effective_message.reply_text("❌ Owner only.")
@@ -638,21 +680,50 @@ async def broadcast(update, context):
     if not message:
         return await update.effective_message.reply_text("Usage: /broadcast Your message")
     with db() as conn:
-        rows = conn.execute("SELECT chat_id FROM chats").fetchall()
-    sent, failed = 0, 0
-    for row in rows:
+        rows = conn.execute(
+            "SELECT chat_id, chat_type FROM chats "
+            "WHERE chat_type IN ('group', 'supergroup', 'channel')"
+        ).fetchall()
+
+    sent, skipped, failed = 0, 0, 0
+    bot_id = context.bot.id
+    for chat_id, chat_type in rows:
         try:
-            await context.bot.send_message(row[0], message)
+            member = await context.bot.get_chat_member(chat_id, bot_id)
+            if member.status not in ("administrator", "creator"):
+                skipped += 1
+                continue
+            await context.bot.send_message(chat_id, message)
             sent += 1
         except Exception:
             failed += 1
+
     await update.effective_message.reply_text(
-        f"📢 Broadcast complete\nSent: {sent}\nFailed: {failed}"
+        f"📢 Broadcast complete (Admin Groups & Channels)\n\n"
+        f"✅ Sent: {sent}\n"
+        f"⏭ Skipped (Not Admin): {skipped}\n"
+        f"❌ Failed: {failed}"
     )
 
 
 async def track_updates(update, context):
     track_chat(update)
+
+
+async def track_my_chat_member(update, context):
+    result = update.my_chat_member
+    if not result:
+        return
+    chat = result.chat
+    new_status = result.new_chat_member.status
+    with db() as conn:
+        if new_status in ("left", "kicked"):
+            conn.execute("DELETE FROM chats WHERE chat_id=?", (chat.id,))
+        else:
+            conn.execute(
+                "INSERT OR REPLACE INTO chats VALUES (?, ?, ?)",
+                (chat.id, chat.type, chat.title or chat.first_name or "")
+            )
 
 
 async def error_handler(update, context):
@@ -687,6 +758,7 @@ def main():
 
     app.add_handler(CallbackQueryHandler(panel_callback))
     app.add_handler(ChatMemberHandler(welcome_new_member, ChatMemberHandler.CHAT_MEMBER))
+    app.add_handler(ChatMemberHandler(track_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, anti_spam_check), group=0)
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, auto_media), group=1)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, auto_filter), group=1)
