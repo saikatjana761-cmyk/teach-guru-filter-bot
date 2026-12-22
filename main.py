@@ -13,9 +13,9 @@ from telegram.ext import (
 TOKEN = os.getenv("BOT_TOKEN")
 OWNER_ID = 2117701445
 DB = "filters.db"
+START_IMAGE = "welcome.jpg"  # GitHub-e .png file hole "welcome.png" likhbe
 
 spam_tracker = defaultdict(deque)
-active_clones = {}
 
 
 def db():
@@ -62,12 +62,6 @@ def setup_db():
                 chat_id INTEGER PRIMARY KEY,
                 chat_type TEXT, title TEXT)
         """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS cloned_bots(
-                token TEXT PRIMARY KEY,
-                owner_id INTEGER,
-                username TEXT)
-        """)
 
         columns = [
             x[1] for x in conn.execute("PRAGMA table_info(settings)").fetchall()
@@ -106,8 +100,6 @@ def get_config(key, default=""):
             "SELECT value FROM bot_config WHERE key=?", (key,)
         ).fetchone()
     return row[0] if row else default
-
-
 def set_config(key, value):
     with db() as conn:
         conn.execute(
@@ -167,7 +159,7 @@ async def start(update, context):
                 InlineKeyboardButton("📖 Full Guide", callback_data="start_guide"),
             ],
             [
-                InlineKeyboardButton("🔁 Clone Bot", callback_data="start_clone"),
+                InlineKeyboardButton("📋 View Filters", callback_data="panel_filters"),
                 InlineKeyboardButton("🚀 Features", callback_data="start_features"),
             ],
             [
@@ -179,9 +171,20 @@ async def start(update, context):
             ],
         ]
 
-    await update.effective_message.reply_text(
-        message, reply_markup=InlineKeyboardMarkup(keyboard)
-    )
+    reply_markup = InlineKeyboardMarkup(keyboard)
+
+    if os.path.exists(START_IMAGE):
+        with open(START_IMAGE, "rb") as photo:
+            await update.effective_message.reply_photo(
+                photo=photo,
+                caption=message,
+                reply_markup=reply_markup
+            )
+    else:
+        await update.effective_message.reply_text(
+            message,
+            reply_markup=reply_markup
+        )
 
 
 async def help_command(update, context):
@@ -198,8 +201,7 @@ async def help_command(update, context):
         "/auto on/off - Auto filter control\n"
         "/welcome message - Set welcome\n"
         "/antispam on/off - Anti-spam\n"
-        "/panel - Admin panel\n"
-        "/clone : BOT_TOKEN - Clone your own bot\n\n"
+        "/panel - Admin panel\n\n"
         "Owner commands:\n"
         "/stats - Owner statistics\n"
         "/setstart message\n"
@@ -232,18 +234,14 @@ async def guide(update, context):
         "/welcome Welcome {name}! ❤️\n\n"
         "6. ANTI-SPAM\n"
         "/antispam on | /antispam off\n\n"
-        "7. BOT CLONE (Anyone)\n"
-        "/clone : YOUR_BOT_TOKEN\n\n"
-        "8. ADMIN PANEL\n"
+        "7. ADMIN PANEL\n"
         "/panel\n\n"
-        "9. OWNER COMMANDS\n"
+        "8. OWNER COMMANDS\n"
         "/setstart Welcome {name}!\n"
         "/addstartbutton Join Channel | https://t.me/example\n"
         "/startbuttons | /delstartbutton ID | /movestartbutton 3 | 1\n"
         "/broadcast Hello everyone! | /stats"
     )
-
-
 async def add_filter(update, context):
     if not await is_admin(update, context):
         return await update.effective_message.reply_text("❌ Admin only.")
@@ -333,8 +331,6 @@ async def add_media(update, context):
             (update.effective_chat.id, media_type, reply)
         )
     await update.effective_message.reply_text(f"✅ {media_type} reply saved.")
-
-
 async def auto_media(update, context):
     message = update.effective_message
     if not message:
@@ -545,8 +541,6 @@ async def anti_spam_check(update, context):
             await message.delete()
         except Exception:
             pass
-
-
 async def panel(update, context):
     if not await is_admin(update, context):
         return await update.effective_message.reply_text("❌ Admin only.")
@@ -571,16 +565,6 @@ async def panel_callback(update, context):
             "• Bot /start Welcome (Owner):\n"
             "/setstart Welcome {name}! Choose an option below."
         )
-    elif query.data == "start_clone":
-        await query.answer()
-        return await query.message.reply_text(
-            "🔁 Create Your Own Cloned Bot\n\n"
-            "1. Go to @BotFather & create a new bot.\n"
-            "2. Copy your Bot Token.\n"
-            "3. Send it here like this:\n"
-            "/clone : YOUR_BOT_TOKEN\n\n"
-            "Your bot will start immediately and you can add it to your own groups!"
-        )
     elif query.data == "start_guide":
         await query.answer()
         return await guide(update, context)
@@ -596,7 +580,7 @@ async def panel_callback(update, context):
             "• Media Type Auto-Reply\n"
             "• Custom Welcome & Anti-Spam\n"
             "• Interactive Admin Panel\n"
-            "• Multi-Bot Cloning (/clone : TOKEN)"
+            "• Custom Start Image & Buttons"
         )
     elif query.data == "start_disclaimer":
         await query.answer()
@@ -641,10 +625,9 @@ async def stats(update, context):
         text_f = conn.execute("SELECT COUNT(*) FROM filters").fetchone()[0]
         btn_f = conn.execute("SELECT COUNT(*) FROM button_filters").fetchone()[0]
         media_f = conn.execute("SELECT COUNT(*) FROM media_filters").fetchone()[0]
-        clones = conn.execute("SELECT COUNT(*) FROM cloned_bots").fetchone()[0]
     await update.effective_message.reply_text(
         f"📊 BOT STATISTICS\n\nChats: {chats}\nText filters: {text_f}\n"
-        f"Button filters: {btn_f}\nMedia filters: {media_f}\nCloned bots: {clones}"
+        f"Button filters: {btn_f}\nMedia filters: {media_f}"
     )
 
 
@@ -668,87 +651,6 @@ async def broadcast(update, context):
     )
 
 
-async def run_cloned_bot(token: str):
-    try:
-        clone_app = Application.builder().token(token).build()
-        clone_app.add_handler(CommandHandler("start", start))
-        clone_app.add_handler(CommandHandler("help", help_command))
-        clone_app.add_handler(CommandHandler("guide", guide))
-        clone_app.add_handler(CommandHandler("add", add_filter))
-        clone_app.add_handler(CommandHandler("del", delete_filter))
-        clone_app.add_handler(CommandHandler("filters", list_filters))
-        clone_app.add_handler(CommandHandler("addbutton", add_button))
-        clone_app.add_handler(CommandHandler("addmedia", add_media))
-        clone_app.add_handler(CommandHandler("auto", auto_control))
-        clone_app.add_handler(CommandHandler("welcome", set_welcome))
-        clone_app.add_handler(CommandHandler("antispam", antispam))
-        clone_app.add_handler(CommandHandler("panel", panel))
-        clone_app.add_handler(CallbackQueryHandler(panel_callback))
-        clone_app.add_handler(ChatMemberHandler(welcome_new_member, ChatMemberHandler.CHAT_MEMBER))
-        clone_app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, anti_spam_check), group=0)
-        clone_app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, auto_media), group=1)
-        clone_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, auto_filter), group=1)
-        clone_app.add_handler(MessageHandler(filters.ALL, track_updates), group=-1)
-
-        await clone_app.initialize()
-        await clone_app.start()
-        await clone_app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
-        active_clones[token] = clone_app
-        return True, None
-    except Exception as e:
-        return False, str(e)
-
-
-async def clone_bot_token(update, context):
-    if not update.effective_message:
-        return
-    raw = (update.effective_message.text or "").partition(" ")[2].lstrip(":").strip()
-    if not raw or ":" not in raw:
-        return await update.effective_message.reply_text(
-            "🔁 Bot Clone করার নিয়ম:\n\n"
-            "1. @BotFather-এ গিয়ে নতুন Bot তৈরি করুন।\n"
-            "2. Bot Token কপি করে এভাবে পাঠান:\n"
-            "`/clone : YOUR_BOT_TOKEN`",
-            parse_mode="Markdown"
-        )
-    token = raw.strip()
-    if token == TOKEN:
-        return await update.effective_message.reply_text("❌ মেইন বটের টোকেন দেওয়া যাবে না।")
-    if token in active_clones:
-        return await update.effective_message.reply_text("⚠️ এই বটটি ইতিমধ্যেই ক্লোন করা আছে!")
-
-    status_msg = await update.effective_message.reply_text("⏳ আপনার বটটি চেক ও চালু করা হচ্ছে...")
-    try:
-        temp_app = Application.builder().token(token).build()
-        await temp_app.initialize()
-        me = await temp_app.bot.get_me()
-        username = me.username
-        await temp_app.shutdown()
-    except Exception:
-        return await status_msg.edit_text("❌ Invalid Bot Token! সঠিক টোকেন দিন।")
-
-    success, err = await run_cloned_bot(token)
-    if not success:
-        return await status_msg.edit_text(f"❌ বট চালু করতে সমস্যা হয়েছে: {err}")
-
-    with db() as conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO cloned_bots (token, owner_id, username) VALUES (?, ?, ?)",
-            (token, update.effective_user.id, username)
-        )
-    await status_msg.edit_text(
-        f"✅ আপনার বট সফলভাবে ক্লোন হয়েছে!\n\n🤖 Bot: @{username}\n"
-        f"এখন এটিকে আপনার গ্রুপে Add করে Admin বানিয়ে দিন।"
-    )
-
-
-async def load_existing_clones(app):
-    with db() as conn:
-        rows = conn.execute("SELECT token FROM cloned_bots").fetchall()
-    for (token,) in rows:
-        await run_cloned_bot(token)
-
-
 async def track_updates(update, context):
     track_chat(update)
 
@@ -761,7 +663,7 @@ def main():
     if not TOKEN:
         raise RuntimeError("BOT_TOKEN environment variable is missing.")
     setup_db()
-    app = Application.builder().token(TOKEN).post_init(load_existing_clones).build()
+    app = Application.builder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
@@ -781,7 +683,6 @@ def main():
     app.add_handler(CommandHandler("antispam", antispam))
     app.add_handler(CommandHandler("panel", panel))
     app.add_handler(CommandHandler("stats", stats))
-    app.add_handler(CommandHandler("clone", clone_bot_token))
     app.add_handler(CommandHandler("broadcast", broadcast))
 
     app.add_handler(CallbackQueryHandler(panel_callback))
