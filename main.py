@@ -34,8 +34,6 @@ DB_NAME = "filters.db"
 START_IMAGE = "welcome.jpg"
 BUTTON_BUILDER_URL = "https://saikatjana761-cmyk.github.io/teach-guru-filter-bot/button_builder.html"
 # ==================================================
-
-
 def db():
     return sqlite3.connect(DB_NAME)
 
@@ -126,8 +124,6 @@ def setup_db():
                 conn.execute(
                     f"ALTER TABLE settings ADD COLUMN {col_name} {col_type}"
                 )
-
-
 def get_settings(chat_id: int):
     with db() as conn:
         conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (chat_id,))
@@ -165,8 +161,6 @@ async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
         return member.status in ("administrator", "creator")
     except Exception:
         return False
-
-
 def format_welcome_text(template: str, user, chat, rules: str = "") -> str:
     ist = timezone(timedelta(hours=5, minutes=30))
     now = datetime.now(ist)
@@ -197,8 +191,6 @@ def format_welcome_text(template: str, user, chat, rules: str = "") -> str:
     for k, v in replacements.items():
         text = text.replace(k, v)
     return text
-
-
 def parse_custom_buttons(raw_text: str):
     if not raw_text or not raw_text.strip():
         return None
@@ -297,6 +289,30 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_manage_groups(update, context, page=0)
 
 
+async def reload_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_chat(update)
+    if update.effective_chat.type in ("group", "supergroup", "channel"):
+        await update.effective_message.reply_text(
+            "✅ Group reloaded! Now check /start in private."
+        )
+
+
+async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type == "private":
+        return await send_manage_groups(update, context, page=0)
+    track_chat(update)
+    bot_username = (await context.bot.get_me()).username
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            "Open in pvt",
+            url=f"https://t.me/{bot_username}?start=settings",
+            api_kwargs={"style": "primary"},
+        )
+    ]])
+    await update.effective_message.reply_text(
+        "⚙️ Click below to manage this group's settings in private:",
+        reply_markup=keyboard,
+    )
 async def send_manage_groups(
     update: Update, context: ContextTypes.DEFAULT_TYPE, page=0, edit=False
 ):
@@ -370,32 +386,6 @@ async def send_manage_groups(
             reply_markup=markup,
             parse_mode="HTML",
         )
-
-
-async def reload_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    track_chat(update)
-    if update.effective_chat.type in ("group", "supergroup", "channel"):
-        await update.effective_message.reply_text(
-            "✅ Group reloaded! Now check /start in private."
-        )
-
-
-async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_chat.type == "private":
-        return await send_manage_groups(update, context, page=0)
-    track_chat(update)
-    bot_username = (await context.bot.get_me()).username
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton(
-            "Open in pvt",
-            url=f"https://t.me/{bot_username}?start=settings",
-            api_kwargs={"style": "primary"},
-        )
-    ]])
-    await update.effective_message.reply_text(
-        "⚙️ Click below to manage this group's settings in private:",
-        reply_markup=keyboard,
-    )
 async def welcome_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if not chat or not update.effective_message.new_chat_members:
@@ -677,8 +667,6 @@ async def show_group_settings_menu(query, target_chat_id):
         reply_markup=keyboard,
         parse_mode="HTML",
     )
-
-
 async def show_welcome_menu(query, target_chat_id):
     with db() as conn:
         conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (target_chat_id,))
@@ -763,8 +751,6 @@ async def show_welcome_customize_menu(query, target_chat_id):
     ])
 
     await query.edit_message_text(caption, reply_markup=keyboard, parse_mode="HTML")
-
-
 async def show_approval_menu(query, target_chat_id):
     with db() as conn:
         conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (target_chat_id,))
@@ -984,128 +970,130 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 context.user_data["awaiting_welcome_media"] = cid
                 kb = InlineKeyboardMarkup([
                     [InlineKeyboardButton("🚫 Remove message", callback_data=f"wc_{cid}_removemedia", api_kwargs={"style": "danger"})],
-                                    [InlineKeyboardButton("❌ Cancel", callback_data=f"wc_{cid}_cancelmedia")],
-            ])
-            return await query.edit_message_text("👉 <b>Send now the media</b> (photo, video, GIF, sticker).", reply_markup=kb, parse_mode="HTML")
-        elif act == "removemedia":
-            context.user_data.pop("awaiting_welcome_media", None)
-            with db() as conn:
-                conn.execute("UPDATE settings SET welcome_media='', welcome_media_type='photo' WHERE chat_id=?", (cid,))
-            await query.answer("Media removed!")
-            return await show_welcome_customize_menu(query, cid)
-        elif act == "seemedia":
-            await query.answer()
-            back_kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data=f"wm_{cid}_custom")]])
-            if media_id:
-                if media_type == "video":
-                    return await context.bot.send_video(query.message.chat_id, video=media_id, reply_markup=back_kb)
-                if media_type == "animation":
-                    return await context.bot.send_animation(query.message.chat_id, animation=media_id, reply_markup=back_kb)
-                if media_type == "sticker":
-                    await context.bot.send_sticker(query.message.chat_id, sticker=media_id)
-                    return await context.bot.send_message(query.message.chat_id, "⬆️ Current Sticker", reply_markup=back_kb)
-                return await context.bot.send_photo(query.message.chat_id, photo=media_id, reply_markup=back_kb)
-            if os.path.exists(START_IMAGE):
-                with open(START_IMAGE, "rb") as photo:
-                    return await context.bot.send_photo(query.message.chat_id, photo=photo, reply_markup=back_kb)
-            return await query.answer("No media set.", show_alert=True)
-        elif act == "btns":
-            await query.answer()
-            context.user_data["awaiting_welcome_buttons"] = cid
-            kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton("⚡ Create buttons easily", web_app=WebAppInfo(url=BUTTON_BUILDER_URL), api_kwargs={"style": "primary"})],
-                [InlineKeyboardButton("🚫 Remove Keyboard", callback_data=f"wc_{cid}_removebtns", api_kwargs={"style": "danger"})],
-                [InlineKeyboardButton("❌ Cancel", callback_data=f"wc_{cid}_cancelbtns")],
-            ])
-            return await query.edit_message_text("👉 Send buttons: <code>Title - t.me/link</code>", reply_markup=kb, parse_mode="HTML")
-        elif act == "removebtns":
-                        context.user_data.pop("awaiting_welcome_buttons", None)
-            with db() as conn:
-                conn.execute("UPDATE settings SET welcome_buttons='' WHERE chat_id=?", (cid,))
-            await query.answer("Buttons removed!")
-            return await show_welcome_customize_menu(query, cid)
-        elif act == "seebtns":
-            await query.answer()
-            return await query.edit_message_text("🔠 <b>Current Buttons:</b>", reply_markup=parse_custom_buttons(w_btns) or default_welcome_buttons(), parse_mode="HTML")
-        elif act == "preview":
-            await query.answer("Sending preview...")
-            kb = parse_custom_buttons(w_btns) or default_welcome_buttons()
-            cap = w_text or default_tpl
-            dest = query.message.chat_id
-            if media_id:
-                if media_type == "video":
-                    return await context.bot.send_video(dest, video=media_id, caption=cap, reply_markup=kb, parse_mode="HTML")
-                if media_type == "animation":
-                    return await context.bot.send_animation(dest, animation=media_id, caption=cap, reply_markup=kb, parse_mode="HTML")
-                if media_type == "sticker":
-                    await context.bot.send_sticker(dest, sticker=media_id)
-                    return await context.bot.send_message(dest, text=cap, reply_markup=kb, parse_mode="HTML")
-                return await context.bot.send_photo(dest, photo=media_id, caption=cap, reply_markup=kb, parse_mode="HTML")
-            if os.path.exists(START_IMAGE):
-                with open(START_IMAGE, "rb") as photo:
-                    return await context.bot.send_photo(dest, photo=photo, caption=cap, reply_markup=kb, parse_mode="HTML")
-            return await context.bot.send_message(dest, text=cap, reply_markup=kb, parse_mode="HTML")
-        elif act == "topic":
-            return await query.answer("Default topic: General", show_alert=True)
+                    [InlineKeyboardButton("❌ Cancel", callback_data=f"wc_{cid}_cancelmedia")],
+                ])
+                return await query.edit_message_text("👉 <b>Send now the media</b> (photo, video, GIF, sticker).", reply_markup=kb, parse_mode="HTML")
+            elif act == "removemedia":
+                context.user_data.pop("awaiting_welcome_media", None)
+                with db() as conn:
+                    conn.execute("UPDATE settings SET welcome_media='', welcome_media_type='photo' WHERE chat_id=?", (cid,))
+                await query.answer("Media removed!")
+                return await show_welcome_customize_menu(query, cid)
+            elif act == "seemedia":
+                await query.answer()
+                back_kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data=f"wm_{cid}_custom")]])
+                if media_id:
+                    if media_type == "video":
+                        return await context.bot.send_video(query.message.chat_id, video=media_id, reply_markup=back_kb)
+                    if media_type == "animation":
+                        return await context.bot.send_animation(query.message.chat_id, animation=media_id, reply_markup=back_kb)
+                    if media_type == "sticker":
+                        await context.bot.send_sticker(query.message.chat_id, sticker=media_id)
+                        return await context.bot.send_message(query.message.chat_id, "⬆️ Current Sticker", reply_markup=back_kb)
+                    return await context.bot.send_photo(query.message.chat_id, photo=media_id, reply_markup=back_kb)
+                if os.path.exists(START_IMAGE):
+                    with open(START_IMAGE, "rb") as photo:
+                        return await context.bot.send_photo(query.message.chat_id, photo=photo, reply_markup=back_kb)
+                return await query.answer("No media set.", show_alert=True)
+            elif act == "btns":
+                await query.answer()
+                context.user_data["awaiting_welcome_buttons"] = cid
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("⚡ Create buttons easily", web_app=WebAppInfo(url=BUTTON_BUILDER_URL), api_kwargs={"style": "primary"})],
+                    [InlineKeyboardButton("🚫 Remove Keyboard", callback_data=f"wc_{cid}_removebtns", api_kwargs={"style": "danger"})],
+                    [InlineKeyboardButton("❌ Cancel", callback_data=f"wc_{cid}_cancelbtns")],
+                ])
+                return await query.edit_message_text("👉 Send buttons: <code>Title - t.me/link</code>", reply_markup=kb, parse_mode="HTML")
+            elif act == "removebtns":
+                context.user_data.pop("awaiting_welcome_buttons", None)
+                with db() as conn:
+                    conn.execute("UPDATE settings SET welcome_buttons='' WHERE chat_id=?", (cid,))
+                await query.answer("Buttons removed!")
+                return await show_welcome_customize_menu(query, cid)
+            elif act == "seebtns":
+                await query.answer()
+                return await query.edit_message_text("🔠 <b>Current Buttons:</b>", reply_markup=parse_custom_buttons(w_btns) or default_welcome_buttons(), parse_mode="HTML")
+            elif act == "preview":
+                await query.answer("Sending preview...")
+                kb = parse_custom_buttons(w_btns) or default_welcome_buttons()
+                cap = w_text or default_tpl
+                dest = query.message.chat_id
+                if media_id:
+                    if media_type == "video":
+                        return await context.bot.send_video(dest, video=media_id, caption=cap, reply_markup=kb, parse_mode="HTML")
+                    if media_type == "animation":
+                        return await context.bot.send_animation(dest, animation=media_id, caption=cap, reply_markup=kb, parse_mode="HTML")
+                    if media_type == "sticker":
+                        await context.bot.send_sticker(dest, sticker=media_id)
+                        return await context.bot.send_message(dest, text=cap, reply_markup=kb, parse_mode="HTML")
+                    return await context.bot.send_photo(dest, photo=media_id, caption=cap, reply_markup=kb, parse_mode="HTML")
+                if os.path.exists(START_IMAGE):
+                    with open(START_IMAGE, "rb") as photo:
+                        return await context.bot.send_photo(dest, photo=photo, caption=cap, reply_markup=kb, parse_mode="HTML")
+                return await context.bot.send_message(dest, text=cap, reply_markup=kb, parse_mode="HTML")
+            elif act == "topic":
+                return await query.answer("Default topic: General", show_alert=True)
 
-    if data.startswith("ap_"):
-        parts = data.split("_")
-        cid, act = int(parts[1]), parts[2]
-        with db() as conn:
-            conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (cid,))
-            if act == "off":
-                conn.execute("UPDATE settings SET approval=0 WHERE chat_id=?", (cid,))
-            elif act == "on":
-                conn.execute("UPDATE settings SET approval=1 WHERE chat_id=?", (cid,))
-            elif act == "pvt":
-                conn.execute("UPDATE settings SET approval_welcome='private' WHERE chat_id=?", (cid,))
-            elif act == "grp":
-                conn.execute("UPDATE settings SET approval_welcome='group' WHERE chat_id=?", (cid,))
-        await query.answer("Updated!")
-        return await show_approval_menu(query, cid)
+        if data.startswith("ap_"):
+            parts = data.split("_")
+            cid, act = int(parts[1]), parts[2]
+            with db() as conn:
+                conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (cid,))
+                if act == "off":
+                    conn.execute("UPDATE settings SET approval=0 WHERE chat_id=?", (cid,))
+                elif act == "on":
+                    conn.execute("UPDATE settings SET approval=1 WHERE chat_id=?", (cid,))
+                elif act == "pvt":
+                    conn.execute("UPDATE settings SET approval_welcome='private' WHERE chat_id=?", (cid,))
+                elif act == "grp":
+                    conn.execute("UPDATE settings SET approval_welcome='group' WHERE chat_id=?", (cid,))
+            await query.answer("Updated!")
+            return await show_approval_menu(query, cid)
 
-    if data.startswith("oth_"):
-        parts = data.split("_", 2)
-        cid, act = int(parts[1]), parts[2]
-        if act == "menu":
-            await query.answer()
-            return await show_other_settings_menu(query, cid)
-        if act == "masked":
-            await query.answer()
+        if data.startswith("oth_"):
+            parts = data.split("_", 2)
+            cid, act = int(parts[1]), parts[2]
+            if act == "menu":
+                await query.answer()
+                return await show_other_settings_menu(query, cid)
+            if act == "masked":
+                await query.answer()
+                return await show_masked_users_menu(query, cid)
+            if act == "banned":
+                await query.answer()
+                context.user_data["awaiting_banned_words"] = cid
+                return await query.edit_message_text("Send banned keywords (one per line):", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data=f"oth_{cid}_bannedcancel")]]))
+            if act == "bannedremove":
+                await query.answer()
+                context.user_data["awaiting_remove_banned_words"] = cid
+                return await query.edit_message_text("Send banned words to remove (one per line):", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data=f"oth_{cid}_bannedremovecancel")]]))
+            if act in ("bannedcancel", "bannedremovecancel"):
+                context.user_data.pop("awaiting_banned_words", None)
+                context.user_data.pop("awaiting_remove_banned_words", None)
+                await query.answer("Cancelled")
+                return await show_other_settings_menu(query, cid)
+            return await query.answer("⚙️ Setting selected!", show_alert=True)
+
+        if data.startswith("msk_"):
+            parts = data.split("_")
+            cid, act = int(parts[1]), parts[2]
+            with db() as conn:
+                conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (cid,))
+                if act == "off":
+                    conn.execute("UPDATE settings SET masked_on=0 WHERE chat_id=?", (cid,))
+                elif act == "on":
+                    conn.execute("UPDATE settings SET masked_on=1 WHERE chat_id=?", (cid,))
+                elif act == "del":
+                    cur = conn.execute("SELECT masked_del FROM settings WHERE chat_id=?", (cid,)).fetchone()[0] or 0
+                    conn.execute("UPDATE settings SET masked_del=? WHERE chat_id=?", (0 if cur else 1, cid))
+                elif act == "exc":
+                    return await query.answer("Linked channel messages are auto-allowed.", show_alert=True)
+            await query.answer("Updated!")
             return await show_masked_users_menu(query, cid)
-        if act == "banned":
-            await query.answer()
-            context.user_data["awaiting_banned_words"] = cid
-            return await query.edit_message_text("Send banned keywords (one per line):", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data=f"oth_{cid}_bannedcancel")]]))
-        if act == "bannedremove":
-            await query.answer()
-            context.user_data["awaiting_remove_banned_words"] = cid
-            return await query.edit_message_text("Send banned words to remove (one per line):", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data=f"oth_{cid}_bannedremovecancel")]]))
-        if act in ("bannedcancel", "bannedremovecancel"):
-            context.user_data.pop("awaiting_banned_words", None)
-            context.user_data.pop("awaiting_remove_banned_words", None)
-            await query.answer("Cancelled")
-            return await show_other_settings_menu(query, cid)
-        return await query.answer("⚙️ Setting selected!", show_alert=True)
 
-    if data.startswith("msk_"):
-        parts = data.split("_")
-        cid, act = int(parts[1]), parts[2]
-        with db() as conn:
-            conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (cid,))
-            if act == "off":
-                conn.execute("UPDATE settings SET masked_on=0 WHERE chat_id=?", (cid,))
-            elif act == "on":
-                conn.execute("UPDATE settings SET masked_on=1 WHERE chat_id=?", (cid,))
-            elif act == "del":
-                cur = conn.execute("SELECT masked_del FROM settings WHERE chat_id=?", (cid,)).fetchone()[0] or 0
-                conn.execute("UPDATE settings SET masked_del=? WHERE chat_id=?", (0 if cur else 1, cid))
-            elif act == "exc":
-                return await query.answer("Linked channel messages are auto-allowed.", show_alert=True)
-        await query.answer("Updated!")
-        return await show_masked_users_menu(query, cid)
-
-
+    except Exception as e:
+        logger.error("Callback error (%s): %s", query.data, e)
+        await query.answer(f"⚠️ Error: {e}", show_alert=True)
 async def handle_private_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type != "private" or not update.effective_message:
         return
@@ -1188,8 +1176,6 @@ async def handle_webapp_data(update: Update, context: ContextTypes.DEFAULT_TYPE)
         conn.execute("UPDATE settings SET welcome_buttons=? WHERE chat_id=?", (data, cid))
     context.user_data.pop("awaiting_welcome_buttons", None)
     await update.effective_message.reply_text("✅ Buttons saved from visual editor!")
-
-
 def main():
     setup_db()
     app = Application.builder().token(BOT_TOKEN).build()
@@ -1238,4 +1224,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
