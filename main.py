@@ -34,8 +34,6 @@ DB_NAME = "filters.db"
 START_IMAGE = "welcome.jpg"
 BUTTON_BUILDER_URL = "https://saikatjana761-cmyk.github.io/teach-guru-filter-bot/button_builder.html"
 # ==================================================
-
-
 def db():
     return sqlite3.connect(DB_NAME)
 
@@ -126,8 +124,6 @@ def setup_db():
                 conn.execute(
                     f"ALTER TABLE settings ADD COLUMN {col_name} {col_type}"
                 )
-
-
 def get_settings(chat_id: int):
     with db() as conn:
         conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (chat_id,))
@@ -165,8 +161,6 @@ async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
         return member.status in ("administrator", "creator")
     except Exception:
         return False
-
-
 def format_welcome_text(template: str, user, chat, rules: str = "") -> str:
     ist = timezone(timedelta(hours=5, minutes=30))
     now = datetime.now(ist)
@@ -197,8 +191,6 @@ def format_welcome_text(template: str, user, chat, rules: str = "") -> str:
     for k, v in replacements.items():
         text = text.replace(k, v)
     return text
-
-
 def parse_custom_buttons(raw_text: str):
     if not raw_text or not raw_text.strip():
         return None
@@ -297,6 +289,30 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_manage_groups(update, context, page=0)
 
 
+async def reload_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_chat(update)
+    if update.effective_chat.type in ("group", "supergroup", "channel"):
+        await update.effective_message.reply_text(
+            "✅ Group reloaded! Now check /start in private."
+        )
+
+
+async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type == "private":
+        return await send_manage_groups(update, context, page=0)
+    track_chat(update)
+    bot_username = (await context.bot.get_me()).username
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            "Open in pvt",
+            url=f"https://t.me/{bot_username}?start=settings",
+            api_kwargs={"style": "primary"},
+        )
+    ]])
+    await update.effective_message.reply_text(
+        "⚙️ Click below to manage this group's settings in private:",
+        reply_markup=keyboard,
+    )
 async def send_manage_groups(
     update: Update, context: ContextTypes.DEFAULT_TYPE, page=0, edit=False
 ):
@@ -370,34 +386,6 @@ async def send_manage_groups(
             reply_markup=markup,
             parse_mode="HTML",
         )
-
-
-async def reload_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    track_chat(update)
-    if update.effective_chat.type in ("group", "supergroup", "channel"):
-        await update.effective_message.reply_text(
-            "✅ Group reloaded! Now check /start in private."
-        )
-
-
-async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_chat.type == "private":
-        return await send_manage_groups(update, context, page=0)
-    track_chat(update)
-    bot_username = (await context.bot.get_me()).username
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton(
-            "Open in pvt",
-            url=f"https://t.me/{bot_username}?start=settings",
-            api_kwargs={"style": "primary"},
-        )
-    ]])
-    await update.effective_message.reply_text(
-        "⚙️ Click below to manage this group's settings in private:",
-        reply_markup=keyboard,
-    )
-
-
 async def welcome_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if not chat or not update.effective_message.new_chat_members:
@@ -679,8 +667,6 @@ async def show_group_settings_menu(query, target_chat_id):
         reply_markup=keyboard,
         parse_mode="HTML",
     )
-
-
 async def show_welcome_menu(query, target_chat_id):
     with db() as conn:
         conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (target_chat_id,))
@@ -765,8 +751,6 @@ async def show_welcome_customize_menu(query, target_chat_id):
     ])
 
     await query.edit_message_text(caption, reply_markup=keyboard, parse_mode="HTML")
-
-
 async def show_approval_menu(query, target_chat_id):
     with db() as conn:
         conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (target_chat_id,))
@@ -1126,8 +1110,6 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         logger.error("Callback error (%s): %s", query.data, e)
         await query.answer(f"⚠️ Error: {e}", show_alert=True)
-
-
 async def handle_private_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type != "private" or not update.effective_message:
         return
@@ -1192,7 +1174,7 @@ async def handle_welcome_media_input(update: Update, context: ContextTypes.DEFAU
         return
 
     with db() as conn:
-                conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (cid,))
+        conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (cid,))
         conn.execute("UPDATE settings SET welcome_media=?, welcome_media_type=? WHERE chat_id=?", (file_id, media_type, cid))
         if msg.caption:
             conn.execute("UPDATE settings SET welcome=? WHERE chat_id=?", (msg.caption_html or msg.caption, cid))
@@ -1210,8 +1192,6 @@ async def handle_webapp_data(update: Update, context: ContextTypes.DEFAULT_TYPE)
         conn.execute("UPDATE settings SET welcome_buttons=? WHERE chat_id=?", (data, cid))
     context.user_data.pop("awaiting_welcome_buttons", None)
     await update.effective_message.reply_text("✅ Buttons saved from visual editor!")
-
-
 def main():
     setup_db()
     app = Application.builder().token(BOT_TOKEN).build()
