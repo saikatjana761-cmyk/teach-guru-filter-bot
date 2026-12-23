@@ -34,6 +34,8 @@ DB_NAME = "filters.db"
 START_IMAGE = "welcome.jpg"
 BUTTON_BUILDER_URL = "https://saikatjana761-cmyk.github.io/teach-guru-filter-bot/button_builder.html"
 # ==================================================
+
+
 def db():
     return sqlite3.connect(DB_NAME)
 
@@ -124,6 +126,8 @@ def setup_db():
                 conn.execute(
                     f"ALTER TABLE settings ADD COLUMN {col_name} {col_type}"
                 )
+
+
 def get_settings(chat_id: int):
     with db() as conn:
         conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (chat_id,))
@@ -161,6 +165,8 @@ async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
         return member.status in ("administrator", "creator")
     except Exception:
         return False
+
+
 def format_welcome_text(template: str, user, chat, rules: str = "") -> str:
     ist = timezone(timedelta(hours=5, minutes=30))
     now = datetime.now(ist)
@@ -191,6 +197,8 @@ def format_welcome_text(template: str, user, chat, rules: str = "") -> str:
     for k, v in replacements.items():
         text = text.replace(k, v)
     return text
+
+
 def parse_custom_buttons(raw_text: str):
     if not raw_text or not raw_text.strip():
         return None
@@ -289,30 +297,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_manage_groups(update, context, page=0)
 
 
-async def reload_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    track_chat(update)
-    if update.effective_chat.type in ("group", "supergroup", "channel"):
-        await update.effective_message.reply_text(
-            "✅ Group reloaded! Now check /start in private."
-        )
-
-
-async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_chat.type == "private":
-        return await send_manage_groups(update, context, page=0)
-    track_chat(update)
-    bot_username = (await context.bot.get_me()).username
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton(
-            "Open in pvt",
-            url=f"https://t.me/{bot_username}?start=settings",
-            api_kwargs={"style": "primary"},
-        )
-    ]])
-    await update.effective_message.reply_text(
-        "⚙️ Click below to manage this group's settings in private:",
-        reply_markup=keyboard,
-    )
 async def send_manage_groups(
     update: Update, context: ContextTypes.DEFAULT_TYPE, page=0, edit=False
 ):
@@ -386,6 +370,32 @@ async def send_manage_groups(
             reply_markup=markup,
             parse_mode="HTML",
         )
+
+
+async def reload_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_chat(update)
+    if update.effective_chat.type in ("group", "supergroup", "channel"):
+        await update.effective_message.reply_text(
+            "✅ Group reloaded! Now check /start in private."
+        )
+
+
+async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type == "private":
+        return await send_manage_groups(update, context, page=0)
+    track_chat(update)
+    bot_username = (await context.bot.get_me()).username
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            "Open in pvt",
+            url=f"https://t.me/{bot_username}?start=settings",
+            api_kwargs={"style": "primary"},
+        )
+    ]])
+    await update.effective_message.reply_text(
+        "⚙️ Click below to manage this group's settings in private:",
+        reply_markup=keyboard,
+    )
 async def welcome_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if not chat or not update.effective_message.new_chat_members:
@@ -667,6 +677,8 @@ async def show_group_settings_menu(query, target_chat_id):
         reply_markup=keyboard,
         parse_mode="HTML",
     )
+
+
 async def show_welcome_menu(query, target_chat_id):
     with db() as conn:
         conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (target_chat_id,))
@@ -703,15 +715,33 @@ async def show_welcome_menu(query, target_chat_id):
 async def show_welcome_customize_menu(query, target_chat_id):
     with db() as conn:
         conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (target_chat_id,))
-        row = conn.execute(
-            "SELECT welcome, welcome_media, welcome_buttons, welcome_media_below FROM settings WHERE chat_id=?",
-            (target_chat_id,),
-        ).fetchone()
+        try:
+            row = conn.execute(
+                "SELECT welcome, welcome_media, welcome_buttons, welcome_media_below "
+                "FROM settings WHERE chat_id=?",
+                (target_chat_id,),
+            ).fetchone()
+        except Exception:
+            setup_db()
+            row = conn.execute(
+                "SELECT welcome, welcome_media, welcome_buttons, welcome_media_below "
+                "FROM settings WHERE chat_id=?",
+                (target_chat_id,),
+            ).fetchone()
 
     w_text, w_media, _, w_below = row if row else ("", "", "", 0)
     text_ok = "✅" if w_text else "❌"
     media_ok = "✅" if (w_media or os.path.exists(START_IMAGE)) else "❌"
+    btns_ok = "✅"
     below_btn = "🖼 Media below the text ✅" if w_below else "🖼 Media below the text ❌"
+
+    caption = (
+        "💬 <b>Welcome Message</b>\n\n"
+        f"📄 Text {text_ok}\n"
+        f"📸 Media {media_ok}\n"
+        f"🔠 Buttons {btns_ok}\n\n"
+        "👉 <i>Use the buttons below to choose what you want to set</i>"
+    )
 
     keyboard = InlineKeyboardMarkup([
         [
@@ -731,11 +761,10 @@ async def show_welcome_customize_menu(query, target_chat_id):
         [InlineKeyboardButton("🗂 Select a Topic 🆕", callback_data=f"wc_{target_chat_id}_topic")],
         [InlineKeyboardButton("🔙 Back", callback_data=f"cfg_{target_chat_id}_welcome")],
     ])
-    await query.edit_message_text(
-        f"💬 <b>Welcome Message</b>\n\n📄 Text {text_ok}\n📸 Media {media_ok}\n🔠 Buttons ✅",
-        reply_markup=keyboard,
-        parse_mode="HTML",
-    )
+
+    await query.edit_message_text(caption, reply_markup=keyboard, parse_mode="HTML")
+
+
 async def show_approval_menu(query, target_chat_id):
     with db() as conn:
         conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (target_chat_id,))
@@ -821,140 +850,141 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     if not query:
         return
-    data = query.data
+    try:
+        data = query.data
 
-    if data == "noop":
-        return await query.answer()
-    if data.startswith("sppop_"):
-        return await query.answer(data.split("_", 1)[1], show_alert=True)
-    if data == "sprules_show":
-        return await query.answer("📜 Please follow all group rules.", show_alert=True)
-    if data == "spdel_msg":
-        await query.answer("Message deleted")
-        try:
+        if data == "noop":
+            return await query.answer()
+        if data.startswith("sppop_"):
+            return await query.answer(data.split("_", 1)[1], show_alert=True)
+        if data == "sprules_show":
+            return await query.answer("📜 Please follow all group rules.", show_alert=True)
+        if data == "spdel_msg":
+            await query.answer("Message deleted")
+            try:
+                return await query.message.delete()
+            except Exception:
+                return
+        if data.startswith("spcmd_"):
+            return await query.answer(f"Command: {data.split('_', 1)[1]}", show_alert=True)
+
+        if data == "mg_close":
+            await query.answer("Closed")
             return await query.message.delete()
-        except Exception:
-            return
-    if data.startswith("spcmd_"):
-        return await query.answer(f"Command: {data.split('_', 1)[1]}", show_alert=True)
+        if data.startswith("mgpage_"):
+            await query.answer()
+            return await send_manage_groups(update, context, page=int(data.split("_")[1]), edit=True)
+        if data.startswith("mg_"):
+            await query.answer()
+            return await show_group_settings_menu(query, int(data.split("_")[1]))
 
-    if data == "mg_close":
-        await query.answer("Closed")
-        return await query.message.delete()
-    if data.startswith("mgpage_"):
-        await query.answer()
-        return await send_manage_groups(update, context, page=int(data.split("_")[1]), edit=True)
-    if data.startswith("mg_"):
-        await query.answer()
-        return await show_group_settings_menu(query, int(data.split("_")[1]))
+        if data.startswith("cfg_") and data.endswith("_welcome"):
+            await query.answer()
+            return await show_welcome_menu(query, int(data.split("_")[1]))
+        if data.startswith("cfg_") and data.endswith("_approval"):
+            await query.answer()
+            return await show_approval_menu(query, int(data.split("_")[1]))
 
-    if data.startswith("cfg_") and data.endswith("_welcome"):
-        await query.answer()
-        return await show_welcome_menu(query, int(data.split("_")[1]))
-    if data.startswith("cfg_") and data.endswith("_approval"):
-        await query.answer()
-        return await show_approval_menu(query, int(data.split("_")[1]))
+        if data.startswith("cfg_"):
+            parts = data.split("_", 2)
+            cid, key = int(parts[1]), parts[2]
+            toggles = {
+                "antispam": "Anti-Spam", "antiflood": "Anti-Flood", "goodbye": "Goodbye",
+                "captcha": "Captcha", "blocks": "Blocks", "media_lock": "Media Lock",
+                "porn_lock": "Porn Filter", "warns": "Warns", "night_mode": "Night Mode",
+                "link_lock": "Link Lock", "guardian": "Guardian Bot", "del_msgs": "Deleting Messages",
+            }
+            if key in toggles:
+                with db() as conn:
+                    conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (cid,))
+                    cur = conn.execute(f"SELECT {key} FROM settings WHERE chat_id=?", (cid,)).fetchone()[0] or 0
+                    new_val = 0 if cur else 1
+                    conn.execute(f"UPDATE settings SET {key}=? WHERE chat_id=?", (new_val, cid))
+                return await query.answer(f"{toggles[key]}: {'ON ✅' if new_val else 'OFF ❌'}", show_alert=True)
+            return await query.answer("⚙️ Setting selected!", show_alert=True)
 
-    if data.startswith("cfg_"):
-        parts = data.split("_", 2)
-        cid, key = int(parts[1]), parts[2]
-        toggles = {
-            "antispam": "Anti-Spam", "antiflood": "Anti-Flood", "goodbye": "Goodbye",
-            "captcha": "Captcha", "blocks": "Blocks", "media_lock": "Media Lock",
-            "porn_lock": "Porn Filter", "warns": "Warns", "night_mode": "Night Mode",
-            "link_lock": "Link Lock", "guardian": "Guardian Bot", "del_msgs": "Deleting Messages",
-        }
-        if key in toggles:
+        if data.startswith("wm_"):
+            parts = data.split("_")
+            cid, act = int(parts[1]), parts[2]
             with db() as conn:
                 conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (cid,))
-                cur = conn.execute(f"SELECT {key} FROM settings WHERE chat_id=?", (cid,)).fetchone()[0] or 0
-                new_val = 0 if cur else 1
-                conn.execute(f"UPDATE settings SET {key}=? WHERE chat_id=?", (new_val, cid))
-            return await query.answer(f"{toggles[key]}: {'ON ✅' if new_val else 'OFF ❌'}", show_alert=True)
-        return await query.answer("⚙️ Setting selected!", show_alert=True)
+                if act == "off":
+                    conn.execute("UPDATE settings SET welcome_on=0 WHERE chat_id=?", (cid,))
+                elif act == "on":
+                    conn.execute("UPDATE settings SET welcome_on=1 WHERE chat_id=?", (cid,))
+                elif act == "always":
+                    conn.execute("UPDATE settings SET welcome_mode='always' WHERE chat_id=?", (cid,))
+                elif act == "first":
+                    conn.execute("UPDATE settings SET welcome_mode='first' WHERE chat_id=?", (cid,))
+                elif act == "dellast":
+                    cur = conn.execute("SELECT welcome_del_last FROM settings WHERE chat_id=?", (cid,)).fetchone()[0] or 0
+                    conn.execute("UPDATE settings SET welcome_del_last=? WHERE chat_id=?", (0 if cur else 1, cid))
+                elif act == "custom":
+                    await query.answer()
+                    return await show_welcome_customize_menu(query, cid)
+            await query.answer("Updated!")
+            return await show_welcome_menu(query, cid)
 
-    if data.startswith("wm_"):
-        parts = data.split("_")
-        cid, act = int(parts[1]), parts[2]
-        with db() as conn:
-            conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (cid,))
-            if act == "off":
-                conn.execute("UPDATE settings SET welcome_on=0 WHERE chat_id=?", (cid,))
-            elif act == "on":
-                conn.execute("UPDATE settings SET welcome_on=1 WHERE chat_id=?", (cid,))
-            elif act == "always":
-                conn.execute("UPDATE settings SET welcome_mode='always' WHERE chat_id=?", (cid,))
-            elif act == "first":
-                conn.execute("UPDATE settings SET welcome_mode='first' WHERE chat_id=?", (cid,))
-            elif act == "dellast":
-                cur = conn.execute("SELECT welcome_del_last FROM settings WHERE chat_id=?", (cid,)).fetchone()[0] or 0
-                conn.execute("UPDATE settings SET welcome_del_last=? WHERE chat_id=?", (0 if cur else 1, cid))
-            elif act == "custom":
-                await query.answer()
+        if data.startswith("wc_"):
+            parts = data.split("_")
+            cid, act = int(parts[1]), parts[2]
+            with db() as conn:
+                conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (cid,))
+                row = conn.execute(
+                    "SELECT welcome, welcome_media, welcome_media_type, welcome_buttons, welcome_media_below FROM settings WHERE chat_id=?",
+                    (cid,),
+                ).fetchone()
+            w_text, media_id, media_type, w_btns, w_below = row if row else ("", "", "photo", "", 0)
+            default_tpl = (
+                "𝐍𝐞𝐰 𝐌ᴇᴍʙᴇʀ 𝐉ᴏɪɴᴇᴅ\n\n𝐖ᴇʟᴄᴏᴍᴇ : \n\n𝐍ᴀᴍᴇ : {NAME} {SURNAME}\n\n"
+                "𝐔𝐬ᴇʀ : {USERNAME}\n\n𝐈'ᴅ 𝐋ɪɴᴋ : {ID}\n\n𝐉ᴏɪɴᴇᴅ 𝐃ᴀᴛᴇ : {DATE}\n\n"
+                "𝐉ᴏɪɴᴇᴅ 𝐃ᴀʏ : {WEEKDAY}\n\n𝐉ᴏɪɴᴇᴅ 𝐓ɪᴍᴇ : {TIME}"
+            )
+
+            if act == "below":
+                with db() as conn:
+                    conn.execute("UPDATE settings SET welcome_media_below=? WHERE chat_id=?", (0 if w_below else 1, cid))
+                await query.answer("Updated")
                 return await show_welcome_customize_menu(query, cid)
-        await query.answer("Updated!")
-        return await show_welcome_menu(query, cid)
-
-    if data.startswith("wc_"):
-        parts = data.split("_")
-        cid, act = int(parts[1]), parts[2]
-        with db() as conn:
-            conn.execute("INSERT OR IGNORE INTO settings(chat_id) VALUES(?)", (cid,))
-            row = conn.execute(
-                "SELECT welcome, welcome_media, welcome_media_type, welcome_buttons, welcome_media_below FROM settings WHERE chat_id=?",
-                (cid,),
-            ).fetchone()
-        w_text, media_id, media_type, w_btns, w_below = row if row else ("", "", "photo", "", 0)
-        default_tpl = (
-            "𝐍𝐞𝐰 𝐌ᴇᴍʙᴇʀ 𝐉ᴏɪɴᴇᴅ\n\n𝐖ᴇʟᴄᴏᴍᴇ : \n\n𝐍ᴀᴍᴇ : {NAME} {SURNAME}\n\n"
-            "𝐔𝐬ᴇʀ : {USERNAME}\n\n𝐈'ᴅ 𝐋ɪɴᴋ : {ID}\n\n𝐉ᴏɪɴᴇᴅ 𝐃ᴀᴛᴇ : {DATE}\n\n"
-            "𝐉ᴏɪɴᴇᴅ 𝐃ᴀʏ : {WEEKDAY}\n\n𝐉ᴏɪɴᴇᴅ 𝐓ɪᴍᴇ : {TIME}"
-        )
-
-        if act == "below":
-            with db() as conn:
-                conn.execute("UPDATE settings SET welcome_media_below=? WHERE chat_id=?", (0 if w_below else 1, cid))
-            await query.answer("Updated")
-            return await show_welcome_customize_menu(query, cid)
-        elif act == "text":
-            await query.answer()
-            context.user_data["awaiting_welcome_text"] = cid
-            kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton("🚫 Remove message", callback_data=f"wc_{cid}_remove", api_kwargs={"style": "danger"})],
-                [InlineKeyboardButton("❌ Cancel", callback_data=f"wc_{cid}_cancel")],
-            ])
-            return await query.edit_message_text(f"<b>{query.from_user.first_name}, send your welcome message now!</b>", reply_markup=kb, parse_mode="HTML")
-        elif act == "remove":
-            context.user_data.pop("awaiting_welcome_text", None)
-            with db() as conn:
-                conn.execute("UPDATE settings SET welcome='' WHERE chat_id=?", (cid,))
-            await query.answer("Removed!")
-            return await show_welcome_customize_menu(query, cid)
-        elif act in ("cancel", "cancelmedia", "cancelbtns"):
-            for k in ("awaiting_welcome_text", "awaiting_welcome_media", "awaiting_welcome_buttons"):
-                context.user_data.pop(k, None)
-            await query.answer("Cancelled")
-            return await show_welcome_customize_menu(query, cid)
-        elif act == "seetext":
-            await query.answer()
-            kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton("❎ Without Formatting", callback_data=f"wc_{cid}_seetextraw", api_kwargs={"style": "success"})],
-                [InlineKeyboardButton("🔙 Back", callback_data=f"wm_{cid}_custom")],
-            ])
-            return await query.edit_message_text(w_text or default_tpl, reply_markup=kb, parse_mode="HTML")
-        elif act == "seetextraw":
-            await query.answer()
-            kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton("✅ With Formatting", callback_data=f"wc_{cid}_seetext", api_kwargs={"style": "success"})],
-                [InlineKeyboardButton("🔙 Back", callback_data=f"wm_{cid}_custom")],
-            ])
-            return await query.edit_message_text(w_text or default_tpl, reply_markup=kb)
-        elif act == "media":
-            await query.answer()
-            context.user_data["awaiting_welcome_media"] = cid
-            kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton("🚫 Remove message", callback_data=f"wc_{cid}_removemedia", api_kwargs={"style": "danger"})],
-                [InlineKeyboardButton("❌ Cancel", callback_data=f"wc_{cid}_cancelmedia")],
+            elif act == "text":
+                await query.answer()
+                context.user_data["awaiting_welcome_text"] = cid
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🚫 Remove message", callback_data=f"wc_{cid}_remove", api_kwargs={"style": "danger"})],
+                    [InlineKeyboardButton("❌ Cancel", callback_data=f"wc_{cid}_cancel")],
+                ])
+                return await query.edit_message_text(f"<b>{query.from_user.first_name}, send your welcome message now!</b>", reply_markup=kb, parse_mode="HTML")
+            elif act == "remove":
+                context.user_data.pop("awaiting_welcome_text", None)
+                with db() as conn:
+                    conn.execute("UPDATE settings SET welcome='' WHERE chat_id=?", (cid,))
+                await query.answer("Removed!")
+                return await show_welcome_customize_menu(query, cid)
+            elif act in ("cancel", "cancelmedia", "cancelbtns"):
+                for k in ("awaiting_welcome_text", "awaiting_welcome_media", "awaiting_welcome_buttons"):
+                    context.user_data.pop(k, None)
+                await query.answer("Cancelled")
+                return await show_welcome_customize_menu(query, cid)
+            elif act == "seetext":
+                await query.answer()
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("❎ Without Formatting", callback_data=f"wc_{cid}_seetextraw", api_kwargs={"style": "success"})],
+                    [InlineKeyboardButton("🔙 Back", callback_data=f"wm_{cid}_custom")],
+                ])
+                return await query.edit_message_text(w_text or default_tpl, reply_markup=kb, parse_mode="HTML")
+            elif act == "seetextraw":
+                await query.answer()
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("✅ With Formatting", callback_data=f"wc_{cid}_seetext", api_kwargs={"style": "success"})],
+                    [InlineKeyboardButton("🔙 Back", callback_data=f"wm_{cid}_custom")],
+                ])
+                return await query.edit_message_text(w_text or default_tpl, reply_markup=kb)
+            elif act == "media":
+                await query.answer()
+                context.user_data["awaiting_welcome_media"] = cid
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🚫 Remove message", callback_data=f"wc_{cid}_removemedia", api_kwargs={"style": "danger"})],
+                                    [InlineKeyboardButton("❌ Cancel", callback_data=f"wc_{cid}_cancelmedia")],
             ])
             return await query.edit_message_text("👉 <b>Send now the media</b> (photo, video, GIF, sticker).", reply_markup=kb, parse_mode="HTML")
         elif act == "removemedia":
@@ -989,7 +1019,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ])
             return await query.edit_message_text("👉 Send buttons: <code>Title - t.me/link</code>", reply_markup=kb, parse_mode="HTML")
         elif act == "removebtns":
-            context.user_data.pop("awaiting_welcome_buttons", None)
+                        context.user_data.pop("awaiting_welcome_buttons", None)
             with db() as conn:
                 conn.execute("UPDATE settings SET welcome_buttons='' WHERE chat_id=?", (cid,))
             await query.answer("Buttons removed!")
@@ -1074,6 +1104,8 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return await query.answer("Linked channel messages are auto-allowed.", show_alert=True)
         await query.answer("Updated!")
         return await show_masked_users_menu(query, cid)
+
+
 async def handle_private_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type != "private" or not update.effective_message:
         return
@@ -1156,6 +1188,8 @@ async def handle_webapp_data(update: Update, context: ContextTypes.DEFAULT_TYPE)
         conn.execute("UPDATE settings SET welcome_buttons=? WHERE chat_id=?", (data, cid))
     context.user_data.pop("awaiting_welcome_buttons", None)
     await update.effective_message.reply_text("✅ Buttons saved from visual editor!")
+
+
 def main():
     setup_db()
     app = Application.builder().token(BOT_TOKEN).build()
@@ -1204,3 +1238,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
