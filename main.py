@@ -1,7 +1,7 @@
 import os
 import re
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -18,6 +18,8 @@ from telegram.ext import (
     filters,
 )
 
+# India Standard Time (IST = UTC+5:30)
+IST = timezone(timedelta(hours=5, minutes=30))
 # ================= CONFIGURATION =================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
 OWNER_ID = 2117701445
@@ -57,8 +59,6 @@ def init_db():
 
     conn.commit()
     conn.close()
-
-
 def ensure_chat(chat_id: int, title: str = ""):
     conn = sqlite3.connect(DB_NAME)
     c = conn.cursor()
@@ -126,17 +126,24 @@ def parse_buttons(text: str):
     clean_text = re.sub(pattern, replace_func, text).strip()
     reply_markup = InlineKeyboardMarkup(keyboard) if keyboard else None
     return clean_text, reply_markup
-
-
 def format_placeholders(text: str, user, chat) -> str:
-    now = datetime.now()
+    now = datetime.now(IST)
+    full_name = (user.full_name or user.first_name or "User") if user else "User"
+    username = f"@{user.username}" if (user and user.username) else "No Username"
+    user_id = str(user.id) if user else ""
+    id_link = f'<a href="tg://user?id={user.id}">{user.id}</a>' if user else ""
+
     return (
-        text.replace("{first}", user.first_name or "User")
+        text.replace("{first}", user.first_name or "User" if user else "User")
+        .replace("{name}", full_name)
         .replace("{mention}", user.mention_html() if user else "User")
-        .replace("{id}", str(user.id) if user else "")
+        .replace("{username}", username)
+        .replace("{id}", user_id)
+        .replace("{id_link}", id_link)
         .replace("{chat}", chat.title or "Group")
-        .replace("{date}", now.strftime("%Y-%m-%d"))
-        .replace("{time}", now.strftime("%H:%M:%S"))
+        .replace("{date}", now.strftime("%d.%m.%y"))
+        .replace("{day}", now.strftime("%A"))
+        .replace("{time}", now.strftime("%I:%M:%S %p"))
     )
 
 
@@ -159,7 +166,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "**Features:**\n"
         "• Text, photo, video, document & sticker filters\n"
         "• Rose-style inline URL buttons (`:same` row support)\n"
-        "• Custom welcome messages with dynamic placeholders\n"
+        "• Custom welcome messages with photo & dynamic placeholders\n"
         "• Anti-spam link protection & admin panel\n\n"
         "Use `/help` to see all available commands."
     )
@@ -191,8 +198,6 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             welcome_text, parse_mode="Markdown", reply_markup=reply_markup
         )
-
-
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     help_text = (
         "**T€ÄÇH̾ ǤǗ𝐑Ǘ Bot — Commands Guide**\n\n"
@@ -210,7 +215,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "**Owner Commands:**\n"
         "`/stats` — View total users, groups & filters\n"
         "`/broadcast text` — Broadcast message to all saved groups/users\n\n"
-        "**Placeholders:** `{first}`, `{id}`, `{chat}`, `{date}`, `{time}`\n"
+        "**Placeholders:** `{first}`, `{name}`, `{username}`, `{id}`, `{id_link}`, `{chat}`, `{date}`, `{day}`, `{time}`\n"
         "**Button Format:** `[Name](buttonurl://https://example.com)`\n"
         "**Same Row Button:** `[Name](buttonurl://https://example.com:same)`"
     )
@@ -551,8 +556,6 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             failed += 1
 
     await update.message.reply_text(f"Broadcast finished.\n✅ Sent: {sent}\n❌ Failed: {failed}")
-
-
 # ================= WELCOME EVENT =================
 async def welcome_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
@@ -571,15 +574,29 @@ async def welcome_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     welcome_template = row[1]
+    img_path = get_start_image()
+
     for member in update.message.new_chat_members:
         if member.is_bot:
             continue
         register_user(member)
         formatted = format_placeholders(welcome_template, member, chat)
         clean_text, reply_markup = parse_buttons(formatted)
-        await update.message.reply_text(
-            clean_text, reply_markup=reply_markup, parse_mode="HTML"
-        )
+
+        if img_path:
+            with open(img_path, "rb") as photo:
+                await update.message.reply_photo(
+                    photo=photo,
+                    caption=clean_text,
+                    reply_markup=reply_markup,
+                    parse_mode="HTML",
+                )
+        else:
+            await update.message.reply_text(
+                clean_text,
+                reply_markup=reply_markup,
+                parse_mode="HTML",
+            )
 # ================= MESSAGE HANDLER =================
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.message.text:
