@@ -1,225 +1,283 @@
 import os
+import re
+import time
 import sqlite3
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+import logging
+from datetime import datetime, time as dt_time
+from telegram import (
+    Update, InlineKeyboardButton, InlineKeyboardMarkup, ChatPermissions
+)
 from telegram.ext import (
-    ApplicationBuilder, CommandHandler, CallbackQueryHandler,
-    MessageHandler, ContextTypes, filters
+    ApplicationBuilder, CommandHandler, MessageHandler,
+    CallbackQueryHandler, ContextTypes, filters
 )
 
-# --- CONFIGURATION ---
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
-# Tomar Telegram User ID ekhane dao (full access er jonno)
-OWNER_IDS = {123456789}  # @userinfobot theke tomar numeric ID nie bosao
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO
+)
+logger = logging.getLogger(__name__)
 
-DB_PATH = "filters.db"
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+DB_FILE = "filters.db"
+spam_tracker = {}
 
 def init_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
-    # Bot admins table (runtime-e notun admin add korar jonno)
-    c.execute("""CREATE TABLE IF NOT EXISTS bot_admins (user_id INTEGER PRIMARY KEY)""")
-    # Connected groups table
-    c.execute("""CREATE TABLE IF NOT EXISTS groups (
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS filters ("
+        "chat_id INTEGER, keyword TEXT, reply TEXT, PRIMARY KEY (chat_id, keyword))"
+    )
+    c.execute("""CREATE TABLE IF NOT EXISTS group_settings (
         chat_id INTEGER PRIMARY KEY,
-        title TEXT,
-        welcome_enabled INTEGER DEFAULT 1
+        antilink INTEGER DEFAULT 0,
+        antiforward INTEGER DEFAULT 0,
+        antispam INTEGER DEFAULT 1,
+        captcha INTEGER DEFAULT 0,
+        night_mode INTEGER DEFAULT 0,
+        welcome_text TEXT DEFAULT 'Welcome {NAME} to the group!'
     )""")
-    # Filters table
-    c.execute("""CREATE TABLE IF NOT EXISTS filters (
-        chat_id INTEGER,
-        keyword TEXT,
-        reply_text TEXT,
-        PRIMARY KEY (chat_id, keyword)
-    )""")
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS banned_words ("
+        "chat_id INTEGER, word TEXT, PRIMARY KEY (chat_id, word))"
+    )
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS warnings ("
+        "chat_id INTEGER, user_id INTEGER, count INTEGER DEFAULT 0, "
+        "PRIMARY KEY (chat_id, user_id))"
+    )
     conn.commit()
     conn.close()
-
-def is_owner(user_id: int) -> bool:
-    return user_id in OWNER_IDS
-
-def has_full_access(user_id: int) -> bool:
-    if is_owner(user_id):
-        return True
-    conn = sqlite3.connect(DB_PATH)
+def get_settings(chat_id):
+    conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
-    c.execute("SELECT 1 FROM bot_admins WHERE user_id = ?", (user_id,))
+    c.execute("INSERT OR IGNORE INTO group_settings (chat_id) VALUES (?)", (chat_id,))
+    c.execute(
+        "SELECT antilink, antiforward, antispam, captcha, night_mode, welcome_text "
+        "FROM group_settings WHERE chat_id=?", (chat_id,)
+    )
     row = c.fetchone()
+    conn.commit()
     conn.close()
-    return row is not None
+    return {
+        "antilink": row[0], "antiforward": row[1], "antispam": row[2],
+        "captcha": row[3], "night_mode": row[4], "welcome_text": row[5]
+    }
 
-# --- /start COMMAND ---
+def toggle_setting(chat_id, key):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("INSERT OR IGNORE INTO group_settings (chat_id) VALUES (?)", (chat_id,))
+    c.execute(f"UPDATE group_settings SET {key} = 1 - {key} WHERE chat_id=?", (chat_id,))
+    conn.commit()
+    conn.close()
+
+async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    if update.effective_chat.type == "private":
+        return True
+    member = await context.bot.get_chat_member(
+        update.effective_chat.id, update.effective_user.id
+    )
+    return member.status in ["administrator", "creator"]
+
+def format_welcome(text, user):
+    now = datetime.now()
+    return (
+        text
+        .replace("{NAME}", user.first_name or "")
+        .replace("{SURNAME}", user.last_name or "")
+        .replace("{USERNAME}", f"@{user.username}" if user.username else user.first_name)
+        .replace("{ID}", str(user.id))
+        .replace("{DATE}", now.strftime("%d-%m-%Y"))
+        .replace("{WEEKDAY}", now.strftime("%A"))
+        .replace("{TIME}", now.strftime("%I:%M %p"))
+    )
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    buttons = [
-        [InlineKeyboardButton("➕ Add to Group", url=f"https://t.me/{context.bot.username}?startgroup=true")]
-    ]
-    if has_full_access(user.id):
-        buttons.append([InlineKeyboardButton("⚙️ Teach Guru Admin Panel", callback_data="admin_panel")])
-
-    await update.message.reply_text(
-        f"Hi {user.first_name}! Ami Teach Guru Group Help Bot.\n"
-        f"Full control nite nicher panel use koro.",
-        reply_markup=InlineKeyboardMarkup(buttons)
-    )
-
-# --- /panel (FULL ACCESS MENU) ---
-async def panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    if not has_full_access(user_id):
-        await update.message.reply_text("❌ Tomar ei panel access korar permission nei.")
-        return
-
-    keyboard = [
-        [
-            InlineKeyboardButton("📊 Stats", callback_data="stats"),
-            InlineKeyboardButton("👥 Groups", callback_data="groups_list")
-        ],
-        [
-            InlineKeyboardButton("📢 Broadcast", callback_data="broadcast_info"),
-            InlineKeyboardButton("🔑 Manage Admins", callback_data="manage_admins")
-        ],
-        [
-            InlineKeyboardButton("👋 Welcome Settings", callback_data="welcome_cfg"),
-            InlineKeyboardButton("🚫 Banned Words", callback_data="banned_cfg")
-        ]
-    ]
-    text = "🛠 **Teach Guru Bot — Full Admin Panel**\nNicher option theke control koro:"
-    if update.callback_query:
-        await update.callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
-    else:
-        await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
-
-# --- /addadmin & /deladmin (OWNER ONLY) ---
-async def add_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_owner(update.effective_user.id):
-        await update.message.reply_text("❌ Sudhu Bot Owner admin add korte parbe.")
-        return
-    if not context.args or not context.args[0].isdigit():
-        await update.message.reply_text("Use: `/addadmin <user_id>`", parse_mode="Markdown")
-        return
-    new_admin_id = int(context.args[0])
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("INSERT OR IGNORE INTO bot_admins (user_id) VALUES (?)", (new_admin_id,))
-    conn.commit()
-    conn.close()
-    await update.message.reply_text(f"✅ `{new_admin_id}` ke Teach Guru Bot-er full access dewa hoyeche.", parse_mode="Markdown")
-
-async def del_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_owner(update.effective_user.id):
-        return
-    if not context.args or not context.args[0].isdigit():
-        await update.message.reply_text("Use: `/deladmin <user_id>`", parse_mode="Markdown")
-        return
-    rem_id = int(context.args[0])
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("DELETE FROM bot_admins WHERE user_id = ?", (rem_id,))
-    conn.commit()
-    conn.close()
-    await update.message.reply_text(f"🗑 `{rem_id}` er full access remove kora hoyeche.", parse_mode="Markdown")
-
-# --- /broadcast (FULL ACCESS ONLY) ---
-async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not has_full_access(update.effective_user.id):
-        return
-    if not context.args:
-        await update.message.reply_text("Use: `/broadcast <message>`", parse_mode="Markdown")
-        return
-    msg = " ".join(context.args)
-    conn = sqlite3.connect(DB_PATH)
-    chats = conn.execute("SELECT chat_id FROM groups").fetchall()
-    conn.close()
-
-    sent = 0
-    for (chat_id,) in chats:
-        try:
-            await context.bot.send_message(chat_id=chat_id, text=msg)
-            sent += 1
-        except Exception:
-            pass
-    await update.message.reply_text(f"📢 Broadcast done! Sent to {sent} groups/channels.")
-
-# --- /stats ---
-async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not has_full_access(update.effective_user.id):
-        return
-    conn = sqlite3.connect(DB_PATH)
-    g_count = conn.execute("SELECT COUNT(*) FROM groups").fetchone()[0]
-    f_count = conn.execute("SELECT COUNT(*) FROM filters").fetchone()[0]
-    a_count = conn.execute("SELECT COUNT(*) FROM bot_admins").fetchone()[0]
-    conn.close()
-
     text = (
-        f"📊 **Teach Guru Bot Stats**\n"
-        f"• Connected Groups: `{g_count}`\n"
-        f"• Saved Filters: `{f_count}`\n"
-        f"• Extra Bot Admins: `{a_count}`"
+        "👋 **Teach Guru Group Help Bot**\n\n"
+        "Ami tomar group-ke automatic manage ar protect kori!\n"
+        "Group-e add kore admin baniye dao, tarpor `/settings` likho."
     )
-    if update.callback_query:
-        await update.callback_query.edit_message_text(
-            text, parse_mode="Markdown",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="admin_panel")]])
-        )
-    else:
-        await update.message.reply_text(text, parse_mode="Markdown")
+    await update.message.reply_text(text, parse_mode="Markdown")
 
-# --- CALLBACK HANDLER ---
-async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+def build_settings_keyboard(s):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(f"Anti-Link: {'✅' if s['antilink'] else '❌'}", callback_data="tog_antilink"),
+         InlineKeyboardButton(f"Anti-Forward: {'✅' if s['antiforward'] else '❌'}", callback_data="tog_antiforward")],
+        [InlineKeyboardButton(f"Anti-Spam: {'✅' if s['antispam'] else '❌'}", callback_data="tog_antispam"),
+         InlineKeyboardButton(f"Captcha: {'✅' if s['captcha'] else '❌'}", callback_data="tog_captcha")],
+        [InlineKeyboardButton(f"Night Mode (11PM-6AM): {'✅' if s['night_mode'] else '❌'}", callback_data="tog_night_mode")]
+    ])
+
+async def settings_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update, context):
+        return await update.message.reply_text("❌ Sudhu admin-ra settings change korte parbe.")
+    s = get_settings(update.effective_chat.id)
+    await update.message.reply_text(
+        "⚙️ **Group Control Panel:**",
+        reply_markup=build_settings_keyboard(s),
+        parse_mode="Markdown"
+    )
+
+async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
-    if not has_full_access(query.from_user.id):
-        await query.message.reply_text("❌ Access denied.")
+    data = query.data
+    chat_id = query.message.chat_id
+    user_id = query.from_user.id
+
+    if data.startswith("verify_"):
+        target_id = int(data.split("_")[1])
+        if user_id != target_id:
+            return await query.answer("Eta tomar verification button noy!", show_alert=True)
+        await context.bot.restrict_chat_member(
+            chat_id, target_id,
+            permissions=ChatPermissions(
+                can_send_messages=True, can_send_media_messages=True, can_send_other_messages=True
+            )
+        )
+        await query.edit_message_text(f"✅ {query.from_user.first_name} verified! Welcome to the group.")
         return
 
-    if query.data == "admin_panel":
-        await panel(update, context)
-    elif query.data == "stats":
-        await stats(update, context)
-    elif query.data == "manage_admins":
-        await query.edit_message_text(
-            "🔑 **Admin Management**\n"
-            "• Add: `/addadmin <user_id>`\n"
-            "• Remove: `/deladmin <user_id>`",
-            parse_mode="Markdown",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="admin_panel")]])
-        )
-    elif query.data == "broadcast_info":
-        await query.edit_message_text(
-            "📢 **Broadcast**\nType `/broadcast <tomar message>` sob group-e pathanor jonno.",
-            parse_mode="Markdown",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="admin_panel")]])
-        )
-    else:
-        await query.edit_message_text(
-            f"⚙️ `{query.data}` section ready — tomar existing DB function ekhane connect koro.",
-            parse_mode="Markdown",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="admin_panel")]])
-        )
+    if data.startswith("tog_"):
+        member = await context.bot.get_chat_member(chat_id, user_id)
+        if member.status not in ["administrator", "creator"]:
+            return await query.answer("Sudhu admin change korte parbe!", show_alert=True)
+        toggle_setting(chat_id, data.replace("tog_", ""))
+        await query.edit_message_reply_markup(reply_markup=build_settings_keyboard(get_settings(chat_id)))
+async def set_welcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update, context):
+        return
+    msg = " ".join(context.args)
+    if not msg:
+        return await update.message.reply_text("Use: `/setwelcome Welcome {NAME}! Date: {DATE}`", parse_mode="Markdown")
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("INSERT OR IGNORE INTO group_settings (chat_id) VALUES (?)", (update.effective_chat.id,))
+    c.execute("UPDATE group_settings SET welcome_text=? WHERE chat_id=?", (msg, update.effective_chat.id))
+    conn.commit()
+    conn.close()
+    await update.message.reply_text("✅ Welcome message saved!")
 
-# --- AUTO-TRACK GROUPS ---
-async def track_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    if chat and chat.type in ("group", "supergroup", "channel"):
-        conn = sqlite3.connect(DB_PATH)
-        conn.execute(
-            "INSERT OR REPLACE INTO groups (chat_id, title) VALUES (?, ?)",
-            (chat.id, chat.title or "Unnamed")
-        )
-        conn.commit()
+async def add_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update, context) or len(context.args) < 2:
+        return await update.message.reply_text("Use: `/filter keyword reply`", parse_mode="Markdown")
+    kw = context.args[0].lower()
+    reply = " ".join(context.args[1:])
+    conn = sqlite3.connect(DB_FILE)
+    conn.execute("INSERT OR REPLACE INTO filters (chat_id, keyword, reply) VALUES (?, ?, ?)", (update.effective_chat.id, kw, reply))
+    conn.commit()
+    conn.close()
+    await update.message.reply_text(f"✅ Filter added for: `{kw}`", parse_mode="Markdown")
+
+async def ban_word(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update, context) or not context.args:
+        return await update.message.reply_text("Use: `/banword word`", parse_mode="Markdown")
+    word = context.args[0].lower()
+    conn = sqlite3.connect(DB_FILE)
+    conn.execute("INSERT OR IGNORE INTO banned_words (chat_id, word) VALUES (?, ?)", (update.effective_chat.id, word))
+    conn.commit()
+    conn.close()
+    await update.message.reply_text(f"🚫 Banned word added: `{word}`", parse_mode="Markdown")
+
+async def warn_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update, context) or not update.message.reply_to_message:
+        return await update.message.reply_text("Kono member-er message-e reply diye `/warn` likho.")
+    chat_id = update.effective_chat.id
+    target = update.message.reply_to_message.from_user
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("INSERT OR IGNORE INTO warnings (chat_id, user_id, count) VALUES (?, ?, 0)", (chat_id, target.id))
+    c.execute("UPDATE warnings SET count = count + 1 WHERE chat_id=? AND user_id=?", (chat_id, target.id))
+    c.execute("SELECT count FROM warnings WHERE chat_id=? AND user_id=?", (chat_id, target.id))
+    count = c.fetchone()[0]
+    conn.commit()
+    conn.close()
+
+    if count >= 3:
+        await context.bot.restrict_chat_member(chat_id, target.id, permissions=ChatPermissions(can_send_messages=False))
+        await update.message.reply_text(f"🔇 {target.first_name} 3/3 warning peye geche! Take mute kora holo.")
+    else:
+        await update.message.reply_text(f"⚠️ {target.first_name}-ke warn dewa holo ({count}/3).")
+
+async def welcome_and_captcha(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    s = get_settings(chat_id)
+    for member in update.message.new_chat_members:
+        if member.is_bot:
+            continue
+        welcome_msg = format_welcome(s["welcome_text"], member)
+        if s["captcha"]:
+            await context.bot.restrict_chat_member(chat_id, member.id, permissions=ChatPermissions(can_send_messages=False))
+            kb = [[InlineKeyboardButton("✅ I am not a bot (Verify)", callback_data=f"verify_{member.id}")]]
+            await update.message.reply_text(f"{welcome_msg}\n\nChat korte niche button-e click koro:", reply_markup=InlineKeyboardMarkup(kb))
+        else:
+            await update.message.reply_text(welcome_msg)
+async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or update.effective_chat.type == "private":
+        return
+    chat_id = update.effective_chat.id
+    user_id = update.effective_user.id
+    text = (update.message.text or update.message.caption or "").lower()
+    s = get_settings(chat_id)
+
+    if not await is_admin(update, context):
+        if s["night_mode"]:
+            now_t = datetime.now().time()
+            if now_t >= dt_time(23, 0) or now_t <= dt_time(6, 0):
+                await update.message.delete()
+                return
+
+        if s["antispam"]:
+            now = time.time()
+            key = (chat_id, user_id)
+            spam_tracker[key] = [t for t in spam_tracker.get(key, []) if now - t < 10]
+            spam_tracker[key].append(now)
+            if len(spam_tracker[key]) > 5:
+                await update.message.delete()
+                await context.bot.restrict_chat_member(chat_id, user_id, permissions=ChatPermissions(can_send_messages=False))
+                await update.message.chat.send_message(f"🔇 {update.effective_user.first_name} flood/spam koray muted!")
+                return
+
+        if s["antilink"] and re.search(r"(https?://|t\.me/|www\.|@[\w_]+)", text):
+            await update.message.delete()
+            return
+
+        if s["antiforward"] and update.message.forward_origin:
+            await update.message.delete()
+            return
+
+        conn = sqlite3.connect(DB_FILE)
+        b_words = [r[0] for r in conn.execute("SELECT word FROM banned_words WHERE chat_id=?", (chat_id,)).fetchall()]
         conn.close()
+        if any(w in text for w in b_words):
+            await update.message.delete()
+            return
+
+    conn = sqlite3.connect(DB_FILE)
+    rows = conn.execute("SELECT keyword, reply FROM filters WHERE chat_id=?", (chat_id,)).fetchall()
+    conn.close()
+    for kw, reply in rows:
+        if kw in text:
+            await update.message.reply_text(reply)
+            break
 
 def main():
     init_db()
+    if not BOT_TOKEN:
+        print("ERROR: BOT_TOKEN environment variable set kora nei!")
+        return
     app = ApplicationBuilder().token(BOT_TOKEN).build()
-
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("panel", panel))
-    app.add_handler(CommandHandler("stats", stats))
-    app.add_handler(CommandHandler("broadcast", broadcast))
-    app.add_handler(CommandHandler("addadmin", add_admin))
-    app.add_handler(CommandHandler("deladmin", del_admin))
-    app.add_handler(CallbackQueryHandler(button_handler))
-    app.add_handler(MessageHandler(filters.ChatType.GROUPS, track_group), group=1)
-
+    app.add_handler(CommandHandler("settings", settings_panel))
+    app.add_handler(CommandHandler("setwelcome", set_welcome))
+    app.add_handler(CommandHandler("filter", add_filter))
+    app.add_handler(CommandHandler("banword", ban_word))
+    app.add_handler(CommandHandler("warn", warn_user))
+    app.add_handler(CallbackQueryHandler(button_callback))
+    app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome_and_captcha))
+    app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, message_handler))
     print("Teach Guru Group Help Bot running...")
     app.run_polling()
 
