@@ -25,7 +25,7 @@ from telegram.ext import (
 # =========================================================
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
-OWNER_ID = 123456789  # নিজের Telegram numeric ID বসাও
+OWNER_ID = 2117701445  # নিজের Telegram numeric ID বসাও
 DB_NAME = "filters.db"
 
 logging.basicConfig(
