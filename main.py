@@ -5435,12 +5435,10 @@ required_functions
 if __name__ == "__main__":
     main()
     # ==========================================
+
 # VERSION 3 - PART 15C/15
 # STARTUP VALIDATION
 # ==========================================
-
-def validate_bot_configuration():
-
 
 required_functions = [
     "setup_db",
@@ -5468,6 +5466,33 @@ required_functions = [
 
 def validate_bot_configuration():
     missing = []
+
+    for function_name in required_functions:
+        if function_name not in globals():
+            missing.append(function_name)
+
+        elif not callable(globals()[function_name]):
+            missing.append(function_name)
+
+    if missing:
+        print("\n❌ MISSING FUNCTIONS:")
+
+        for function_name in missing:
+            print(" -", function_name)
+
+        return False
+
+    print("\n✅ All required functions found.")
+    return True
+
+
+if not validate_bot_configuration():
+    raise RuntimeError(
+        "Bot startup stopped: missing functions."
+    )
+
+initialize_all_databases()
+
 
     for function_name in required_functions:
         if function_name not in globals():
