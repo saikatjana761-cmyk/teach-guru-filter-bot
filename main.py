@@ -5431,7 +5431,7 @@ def main():
         drop_pending_updates=False
     )
 
-
+required_functions
 if __name__ == "__main__":
     main()
     # ==========================================
@@ -5441,33 +5441,35 @@ if __name__ == "__main__":
 
 def validate_bot_configuration():
 
-    required_functions = [
-        "setup_db",
-        "setup_button_filter_items",
-        "setup_welcome_custom_tables",
-        "setup_approval_mode",
-        "start_command",
-        "help_command",
-        "menu_callback",
-        "choose_chat_callback",
-        "group_dashboard_callback",
-        "filter_callback",
-        "approval_mode_callback",
-        "group_settings_callback",
-        "group_statistics_callback",
-        "clone_command",
-        "welcome_new_member",
-        "approval_join_request",
-        "handle_welcome_custom_input",
-        "handle_media_filter_input",
-        "handle_button_filter_input",
-        "handle_text_filter_input",
-    ]
 
+required_functions = [
+    "setup_db",
+    "setup_button_filter_items",
+    "setup_welcome_custom_tables",
+    "setup_approval_mode",
+    "start_command",
+    "help_command",
+    "menu_callback",
+    "choose_chat_callback",
+    "group_dashboard_callback",
+    "filter_callback",
+    "approval_mode_callback",
+    "group_settings_callback",
+    "group_statistics_callback",
+    "clone_command",
+    "welcome_new_member",
+    "approval_join_request",
+    "handle_welcome_custom_input",
+    "handle_media_filter_input",
+    "handle_button_filter_input",
+    "handle_text_filter_input",
+]
+
+
+def validate_bot_configuration():
     missing = []
 
     for function_name in required_functions:
-
         if function_name not in globals():
             missing.append(function_name)
 
@@ -5475,7 +5477,6 @@ def validate_bot_configuration():
             missing.append(function_name)
 
     if missing:
-
         print("\n❌ MISSING FUNCTIONS:")
 
         for function_name in missing:
@@ -5484,11 +5485,13 @@ def validate_bot_configuration():
         return False
 
     print("\n✅ All required functions found.")
-
     return True
-    if not validate_bot_configuration():
+
+
+if not validate_bot_configuration():
     raise RuntimeError(
         "Bot startup stopped: missing functions."
     )
 
 initialize_all_databases()
+
