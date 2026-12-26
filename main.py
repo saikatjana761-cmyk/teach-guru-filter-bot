@@ -1436,151 +1436,90 @@ async def approval_join_request(update, context):
         )
     except TelegramError:
         logger.exception("Could not notify owner")
+
 # ==========================================
 # VERSION 3 - PART 11/15
-# START MESSAGE & BUTTONS
+# START MESSAGE & START BUTTONS
+# ==========================================
+
+
+# ==========================================
+# GET START MESSAGE
 # ==========================================
 
 def get_start_message():
+
     with db() as conn:
         row = conn.execute("""
-        SELECT message FROM start_config WHERE id=1
+            SELECT value
+            FROM start_config
+            WHERE key = 'start_message'
         """).fetchone()
 
-    return row["message"] if row else "Welcome!"
+    if row and row["value"]:
+        return row["value"]
 
-
-async def set_start_message(update, context):
-    if not is_owner(update):
-        return
-
-    text = update.effective_message.text.partition(" ")[2].strip()
-
-    if not text:
-        await update.effective_message.reply_text(
-            "ব্যবহার: /setstart Your message"
-        )
-        return
-
-    with db() as conn:
-        conn.execute("""
-        UPDATE start_config SET message=? WHERE id=1
-        """, (text,))
-
-    await update.effective_message.reply_text(
-        "Start Message Updated."
+    return (
+        "👋 Welcome to Teach Guru Filter Bot!\n\n"
+        "🤖 I can manage filters, media, buttons, "
+        "welcome messages and anti-spam.\n\n"
+        "👇 Choose an option below."
     )
 
 
-async def reset_start_message(update, context):
-    if not is_owner(update):
-        return
+# ==========================================
+# BUILD START KEYBOARD
+# ==========================================
 
-    with db() as conn:
-        conn.execute("""
-        UPDATE start_config
-        SET message='Welcome to Teach Guru Filter Bot!'
-        WHERE id=1
-        """)
+def build_start_keyboard(bot_username):
 
-    await update.effective_message.reply_text(
-        "Start Message Reset."
-    )
-
-
-async def add_start_button(update, context):
-    if not is_owner(update):
-        return
-
-    raw = update.effective_message.text.partition(" ")[2].strip()
-    parts = [p.strip() for p in raw.split("|")]
-
-    if len(parts) != 2:
-        await update.effective_message.reply_text(
-            "ব্যবহার: /addstartbutton Text | URL"
-        )
-        return
-
-    text, url = parts
-
-    if not text or not re.match(r"^https?://", url, re.I):
-        await update.effective_message.reply_text(
-            "সঠিক Button Text এবং URL দাও।"
-        )
-        return
-
-    with db() as conn:
-        conn.execute("""
-        INSERT INTO start_buttons(button_text, button_url)
-        VALUES (?, ?)
-        """, (text, url))
-
-    await update.effective_message.reply_text(
-        "Start Button Added."
-    )
-
-
-async def delete_start_button(update, context):
-    if not is_owner(update):
-        return
-
-    if not context.args:
-        await update.effective_message.reply_text(
-            "ব্যবহার: /delstartbutton ID"
-        )
-        return
-
-    try:
-        button_id = int(context.args[0])
-    except ValueError:
-        await update.effective_message.reply_text("Invalid ID.")
-        return
-
-    with db() as conn:
-        conn.execute("""
-        DELETE FROM start_buttons WHERE id=?
-        """, (button_id,))
-
-    await update.effective_message.reply_text(
-        "Start Button Deleted."
-    )
-
-
-def build_start_keyboard():
     keyboard = [
+
         [
             InlineKeyboardButton(
                 "➕ Add me to a Group ➕",
-                url="https://t.me/?startgroup=true"
+                url=(
+                    f"https://t.me/"
+                    f"{bot_username}?startgroup=true"
+                )
             )
         ],
+
         [
             InlineKeyboardButton(
                 "👥 Select Group",
                 callback_data="menu:groups"
             )
         ],
+
         [
             InlineKeyboardButton(
                 "📢 Select Channel",
                 callback_data="menu:channels"
             )
         ],
+
         [
             InlineKeyboardButton(
                 "📚 Help & Guide",
                 callback_data="menu:help"
             )
         ],
+
     ]
 
+    # CUSTOM START BUTTONS
+
     with db() as conn:
+
         rows = conn.execute("""
-        SELECT button_text, button_url
-        FROM start_buttons ORDER BY id
+            SELECT button_text, button_url
+            FROM start_buttons
+            ORDER BY id
         """).fetchall()
 
     for row in rows:
+
         keyboard.append([
             InlineKeyboardButton(
                 row["button_text"],
@@ -1591,13 +1530,336 @@ def build_start_keyboard():
     return InlineKeyboardMarkup(keyboard)
 
 
+# ==========================================
+# START COMMAND
+# ==========================================
+
 async def start_command(update, context):
+
+    message = update.effective_message
+
+    if not message:
+        return
+
     text = get_start_message()
 
-    await update.effective_message.reply_text(
-        text,
-        reply_markup=build_start_keyboard()
+    # GET REAL BOT USERNAME
+
+    bot_info = await context.bot.get_me()
+
+    if not bot_info.username:
+
+        await message.reply_text(
+            "❌ Bot username পাওয়া যায়নি। "
+            "BotFather থেকে username সেট করো।"
+        )
+
+        return
+
+    keyboard = build_start_keyboard(
+        bot_info.username
     )
+
+    await message.reply_text(
+        text,
+        reply_markup=keyboard
+    )
+
+
+# ==========================================
+# SET START MESSAGE
+# OWNER ONLY
+# ==========================================
+
+async def setstart_command(update, context):
+
+    if not is_owner(update):
+        await update.effective_message.reply_text(
+            "❌ Only bot owner can change start message."
+        )
+        return
+
+    message = update.effective_message
+
+    new_text = message.text.partition(" ")[2].strip()
+
+    if not new_text:
+
+        await message.reply_text(
+            "Usage:\n"
+            "/setstart Your new start message"
+        )
+
+        return
+
+    with db() as conn:
+
+        conn.execute("""
+            INSERT OR REPLACE INTO start_config
+            (key, value)
+            VALUES ('start_message', ?)
+        """, (new_text,))
+
+    await message.reply_text(
+        "✅ Start message updated successfully."
+    )
+
+
+# ==========================================
+# ADD START BUTTON
+# OWNER ONLY
+# ==========================================
+
+async def addstartbutton_command(update, context):
+
+    if not is_owner(update):
+
+        await update.effective_message.reply_text(
+            "❌ Only bot owner can add start buttons."
+        )
+
+        return
+
+    message = update.effective_message
+
+    data = message.text.partition(" ")[2].strip()
+
+    parts = data.split("|", 1)
+
+    if len(parts) != 2:
+
+        await message.reply_text(
+            "Usage:\n"
+            "/addstartbutton Button Text | https://example.com"
+        )
+
+        return
+
+    button_text = parts[0].strip()
+    button_url = parts[1].strip()
+
+    if not button_text or not button_url:
+
+        await message.reply_text(
+            "❌ Button text and URL are required."
+        )
+
+        return
+
+    if not button_url.startswith(
+        ("https://", "http://")
+    ):
+
+        await message.reply_text(
+            "❌ URL must start with https:// or http://"
+        )
+
+        return
+
+    with db() as conn:
+
+        conn.execute("""
+            INSERT INTO start_buttons
+            (button_text, button_url)
+            VALUES (?, ?)
+        """, (button_text, button_url))
+
+    await message.reply_text(
+        "✅ Start button added successfully."
+    )
+
+
+# ==========================================
+# DELETE START BUTTON
+# OWNER ONLY
+# ==========================================
+
+async def delstartbutton_command(update, context):
+
+    if not is_owner(update):
+
+        await update.effective_message.reply_text(
+            "❌ Only bot owner can delete start buttons."
+        )
+
+        return
+
+    message = update.effective_message
+
+    data = message.text.partition(" ")[2].strip()
+
+    if not data.isdigit():
+
+        await message.reply_text(
+            "Usage:\n"
+            "/delstartbutton BUTTON_ID"
+        )
+
+        return
+
+    button_id = int(data)
+
+    with db() as conn:
+
+        result = conn.execute("""
+            DELETE FROM start_buttons
+            WHERE id = ?
+        """, (button_id,))
+
+    if result.rowcount:
+
+        await message.reply_text(
+            "✅ Start button deleted."
+        )
+
+    else:
+
+        await message.reply_text(
+            "❌ Button ID not found."
+        )
+
+
+# ==========================================
+# LIST START BUTTONS
+# OWNER ONLY
+# ==========================================
+
+async def startbuttons_command(update, context):
+
+    if not is_owner(update):
+
+        await update.effective_message.reply_text(
+            "❌ Only bot owner can view start buttons."
+        )
+
+        return
+
+    with db() as conn:
+
+        rows = conn.execute("""
+            SELECT id, button_text, button_url
+            FROM start_buttons
+            ORDER BY id
+        """).fetchall()
+
+    if not rows:
+
+        await update.effective_message.reply_text(
+            "No custom start buttons found."
+        )
+
+        return
+
+    text = "📌 CUSTOM START BUTTONS\n\n"
+
+    for row in rows:
+
+        text += (
+            f"🆔 ID: {row['id']}\n"
+            f"🔘 Text: {row['button_text']}\n"
+            f"🔗 URL: {row['button_url']}\n\n"
+        )
+
+    await update.effective_message.reply_text(
+        text
+    )
+
+
+# ==========================================
+# MOVE START BUTTON
+# OWNER ONLY
+# ==========================================
+
+async def movestartbutton_command(update, context):
+
+    if not is_owner(update):
+
+        await update.effective_message.reply_text(
+            "❌ Only bot owner can move start buttons."
+        )
+
+        return
+
+    message = update.effective_message
+
+    data = message.text.partition(" ")[2].strip()
+
+    parts = data.split()
+
+    if len(parts) != 2 or not all(
+        item.isdigit() for item in parts
+    ):
+
+        await message.reply_text(
+            "Usage:\n"
+            "/movestartbutton BUTTON_ID NEW_POSITION"
+        )
+
+        return
+
+    button_id = int(parts[0])
+    new_position = int(parts[1])
+
+    if new_position < 1:
+
+        await message.reply_text(
+            "❌ Position must be 1 or greater."
+        )
+
+        return
+
+    with db() as conn:
+
+        rows = conn.execute("""
+            SELECT id
+            FROM start_buttons
+            ORDER BY id
+        """).fetchall()
+
+        ids = [row["id"] for row in rows]
+
+        if button_id not in ids:
+
+            await message.reply_text(
+                "❌ Button ID not found."
+            )
+
+            return
+
+        ids.remove(button_id)
+
+        index = min(new_position - 1, len(ids))
+
+        ids.insert(index, button_id)
+
+        # Rebuild ordering using temporary IDs
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS
+            start_button_order (
+                button_id INTEGER PRIMARY KEY,
+                position INTEGER NOT NULL
+            )
+        """)
+
+        conn.execute("""
+            DELETE FROM start_button_order
+        """)
+
+        for position, item_id in enumerate(ids, start=1):
+
+            conn.execute("""
+                INSERT INTO start_button_order
+                (button_id, position)
+                VALUES (?, ?)
+            """, (item_id, position))
+
+    await message.reply_text(
+        "✅ Button order saved.\n"
+        "⚠️ To display this order, the start keyboard "
+        "query must use start_button_order."
+    )
+
 # ==========================================
 # VERSION 3 - PART 12/15
 # DASHBOARD & CHAT SELECTION
