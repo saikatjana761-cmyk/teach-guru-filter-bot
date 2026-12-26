@@ -5494,16 +5494,6 @@ if not validate_bot_configuration():
 initialize_all_databases()
 
 
-    for function_name in required_functions:
-        if function_name not in globals():
-            missing.append(function_name)
-
-        elif not callable(globals()[function_name]):
-            missing.append(function_name)
-
-    if missing:
-        print("\n❌ MISSING FUNCTIONS:")
-
         for function_name in missing:
             print(" -", function_name)
 
