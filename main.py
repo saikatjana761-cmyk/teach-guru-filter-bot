@@ -208,6 +208,9 @@ def get_settings(chat_id):
             (chat_id,)
         ).fetchone()
         # ==========================================
+
+# ==========================================
+# TEACH GURU FILTER BOT
 # VERSION 2 - PART 2/15
 # ADMIN & CHAT MANAGEMENT
 # ==========================================
@@ -346,7 +349,6 @@ async def register_chat_command(
     user = update.effective_user
 
     if not chat or not user:
-
         return
 
     if chat.type not in (
@@ -503,6 +505,7 @@ async def get_managed_chat(
         return None
 
     # Direct Group / Channel command
+
     if chat and chat.type in (
         ChatType.GROUP,
         ChatType.SUPERGROUP,
@@ -540,6 +543,7 @@ async def get_managed_chat(
         return chat.id
 
     # Private chat: use selected group/channel
+
     if chat and chat.type == ChatType.PRIVATE:
 
         selected = get_selected_chat(user.id)
@@ -585,7 +589,33 @@ async def get_managed_chat(
         return chat_id
 
     return None
-    # ==========================================
+
+
+# ==========================================
+# ADD ME TO A GROUP BUTTON
+# ==========================================
+
+async def get_add_to_group_button(context):
+
+    bot = await context.bot.get_me()
+
+    keyboard = [
+        [
+            InlineKeyboardButton(
+                "➕ Add me to a Group ➕",
+                url=f"https://t.me/{bot.username}?startgroup=true"
+            )
+        ]
+    ]
+
+    return InlineKeyboardMarkup(keyboard)
+
+
+# ==========================================
+# END OF VERSION 2 - PART 2/15
+# ==========================================
+
+# ==========================================
 # VERSION 2 - PART 3/15
 # MAIN DASHBOARD & CHAT SELECTION
 # ==========================================
