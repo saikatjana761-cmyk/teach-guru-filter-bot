@@ -1,8 +1,14 @@
+# ==========================================
+# TEACH GURU FILTER BOT
+# VERSION 2 - PART 1/15
+# IMPORTS & CONFIGURATION
+# ==========================================
 
 import os
 import re
 import sqlite3
 import logging
+
 from collections import defaultdict, deque
 from time import monotonic
 
@@ -10,6 +16,8 @@ from telegram import (
     Update,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    ReplyKeyboardMarkup,
+    KeyboardButton,
 )
 
 from telegram.constants import ChatType
@@ -17,16 +25,16 @@ from telegram.error import TelegramError
 
 from telegram.ext import (
     Application,
-    CallbackQueryHandler,
-    ChatMemberHandler,
     CommandHandler,
-    ContextTypes,
+    CallbackQueryHandler,
     MessageHandler,
+    ChatMemberHandler,
+    ContextTypes,
     filters,
 )
 
+
 # ==========================================
-# VERSION 1 - PART 1/15
 # CONFIGURATION
 # ==========================================
 
@@ -34,7 +42,14 @@ TOKEN = os.getenv("BOT_TOKEN", "").strip()
 
 OWNER_ID = 2117701445
 
-DB_NAME = os.getenv("DB_NAME", "filters.db")
+TARGET_GROUP_ID = int(
+    os.getenv("TARGET_GROUP_ID", "2430366161")
+)
+
+DB_NAME = os.getenv(
+    "DB_NAME",
+    "filters.db"
+)
 
 BOT_NAME = "Teach Guru Filter Bot"
 
@@ -43,15 +58,17 @@ logging.basicConfig(
     level=logging.INFO,
 )
 
-logger = logging.getLogger("TeachGuruFilterBot")
+logger = logging.getLogger(BOT_NAME)
 
 spam_tracker = defaultdict(deque)
+
 
 # ==========================================
 # DATABASE CONNECTION
 # ==========================================
 
 def db():
+
     conn = sqlite3.connect(
         DB_NAME,
         timeout=30
@@ -67,7 +84,7 @@ def db():
 
 
 # ==========================================
-# DATABASE TABLE CREATION
+# DATABASE SETUP
 # ==========================================
 
 def setup_db():
@@ -76,29 +93,29 @@ def setup_db():
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS filters (
-                chat_id INTEGER NOT NULL,
-                keyword TEXT NOT NULL,
-                reply TEXT NOT NULL,
+                chat_id INTEGER,
+                keyword TEXT,
+                reply TEXT,
                 PRIMARY KEY (chat_id, keyword)
             )
         """)
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS button_filters (
-                chat_id INTEGER NOT NULL,
-                keyword TEXT NOT NULL,
-                reply TEXT NOT NULL,
-                button_text TEXT NOT NULL,
-                button_url TEXT NOT NULL,
+                chat_id INTEGER,
+                keyword TEXT,
+                reply TEXT,
+                button_text TEXT,
+                button_url TEXT,
                 PRIMARY KEY (chat_id, keyword)
             )
         """)
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS media_filters (
-                chat_id INTEGER NOT NULL,
-                media_type TEXT NOT NULL,
-                reply TEXT NOT NULL,
+                chat_id INTEGER,
+                media_type TEXT,
+                reply TEXT,
                 PRIMARY KEY (chat_id, media_type)
             )
         """)
@@ -106,86 +123,68 @@ def setup_db():
         conn.execute("""
             CREATE TABLE IF NOT EXISTS settings (
                 chat_id INTEGER PRIMARY KEY,
-                welcome TEXT NOT NULL DEFAULT '',
-                antispam INTEGER NOT NULL DEFAULT 0,
-                auto_filter INTEGER NOT NULL DEFAULT 1,
-                welcome_enabled INTEGER NOT NULL DEFAULT 1,
-                welcome_mode TEXT NOT NULL DEFAULT 'always',
+                welcome TEXT DEFAULT '',
+                antispam INTEGER DEFAULT 0,
+                auto_filter INTEGER DEFAULT 1,
+                welcome_enabled INTEGER DEFAULT 1,
+                welcome_mode TEXT DEFAULT 'always',
                 last_welcome_message_id INTEGER
-            )
-        """)
-
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS bot_config (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            )
-        """)
-
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS start_buttons (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                button_text TEXT NOT NULL,
-                button_url TEXT NOT NULL,
-                position INTEGER NOT NULL DEFAULT 1
             )
         """)
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS chats (
                 chat_id INTEGER PRIMARY KEY,
-                chat_type TEXT NOT NULL,
-                title TEXT NOT NULL DEFAULT ''
+                chat_type TEXT,
+                title TEXT DEFAULT ''
             )
         """)
 
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS user_group_selection (
+            CREATE TABLE IF NOT EXISTS user_selection (
                 user_id INTEGER PRIMARY KEY,
-                chat_id INTEGER NOT NULL
+                chat_id INTEGER,
+                chat_type TEXT
             )
         """)
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS welcome_seen (
-                chat_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
+                chat_id INTEGER,
+                user_id INTEGER,
                 PRIMARY KEY (chat_id, user_id)
             )
         """)
 
-        # Database migration
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS bot_config (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            )
+        """)
 
-        columns = {
-            row["name"]
-            for row in conn.execute(
-                "PRAGMA table_info(settings)"
-            ).fetchall()
-        }
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS start_buttons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                button_text TEXT,
+                button_url TEXT,
+                position INTEGER DEFAULT 1
+            )
+        """)
 
-        migrations = {
-            "welcome_enabled":
-                "INTEGER NOT NULL DEFAULT 1",
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS button_sessions (
+                user_id INTEGER PRIMARY KEY,
+                action TEXT,
+                chat_id INTEGER
+            )
+        """)
 
-            "welcome_mode":
-                "TEXT NOT NULL DEFAULT 'always'",
-
-            "last_welcome_message_id":
-                "INTEGER",
-        }
-
-        for column, definition in migrations.items():
-
-            if column not in columns:
-
-                conn.execute(
-                    f"ALTER TABLE settings ADD COLUMN "
-                    f"{column} {definition}"
-                )
+        logger.info("Database setup completed.")
 
 
 # ==========================================
-# GET GROUP SETTINGS
+# GET CHAT SETTINGS
 # ==========================================
 
 def get_settings(chat_id):
@@ -200,7 +199,7 @@ def get_settings(chat_id):
             (chat_id,)
         )
 
-        row = conn.execute(
+        return conn.execute(
             """
             SELECT *
             FROM settings
@@ -208,14 +207,17 @@ def get_settings(chat_id):
             """,
             (chat_id,)
         ).fetchone()
-
-    return row
-# ==========================================
-# VERSION 1 - PART 2/15
-# ADMIN PERMISSION & GROUP MANAGEMENT
+        # ==========================================
+# VERSION 2 - PART 2/15
+# ADMIN & CHAT MANAGEMENT
 # ==========================================
 
-def is_owner(update):
+
+# ==========================================
+# OWNER CHECK
+# ==========================================
+
+def is_owner(update: Update):
 
     user = update.effective_user
 
@@ -225,10 +227,14 @@ def is_owner(update):
 
 
 # ==========================================
-# CHECK USER IS GROUP ADMIN
+# CHECK USER ADMIN
 # ==========================================
 
-async def is_admin(chat_id, user_id, context):
+async def is_admin(
+    chat_id,
+    user_id,
+    context
+):
 
     try:
 
@@ -248,18 +254,21 @@ async def is_admin(chat_id, user_id, context):
 
 
 # ==========================================
-# CHECK BOT IS GROUP ADMIN
+# CHECK BOT ADMIN
 # ==========================================
 
-async def is_bot_admin(chat_id, context):
+async def is_bot_admin(
+    chat_id,
+    context
+):
 
     try:
 
-        bot_info = await context.bot.get_me()
+        bot = await context.bot.get_me()
 
         member = await context.bot.get_chat_member(
             chat_id=chat_id,
-            user_id=bot_info.id
+            user_id=bot.id
         )
 
         return member.status in (
@@ -273,17 +282,18 @@ async def is_bot_admin(chat_id, context):
 
 
 # ==========================================
-# SAVE GROUP INFORMATION
+# SAVE GROUP / CHANNEL
 # ==========================================
 
-def track_chat_record(chat):
+def save_chat(chat):
 
     if not chat:
         return
 
     if chat.type not in (
         ChatType.GROUP,
-        ChatType.SUPERGROUP
+        ChatType.SUPERGROUP,
+        ChatType.CHANNEL
     ):
         return
 
@@ -291,68 +301,124 @@ def track_chat_record(chat):
 
         conn.execute(
             """
-            INSERT INTO chats (
+            INSERT OR REPLACE INTO chats
+            (
                 chat_id,
                 chat_type,
                 title
             )
             VALUES (?, ?, ?)
-
-            ON CONFLICT(chat_id)
-            DO UPDATE SET
-                chat_type = excluded.chat_type,
-                title = excluded.title
             """,
             (
                 chat.id,
                 chat.type,
-                chat.title or "Unknown Group"
+                chat.title or "Unnamed Chat"
             )
         )
 
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO settings (chat_id)
-            VALUES (?)
-            """,
-            (chat.id,)
-        )
-
 
 # ==========================================
-# TRACK GROUP FROM UPDATE
+# TRACK GROUP / CHANNEL
 # ==========================================
 
-async def track_chat(update, context):
+async def track_chat(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
     chat = update.effective_chat
 
     if chat:
 
-        track_chat_record(chat)
+        save_chat(chat)
 
 
 # ==========================================
-# GET USER'S AVAILABLE GROUPS
+# REGISTER GROUP / CHANNEL
 # ==========================================
 
-async def get_user_groups(user_id, context):
+async def register_chat_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    chat = update.effective_chat
+    user = update.effective_user
+
+    if not chat or not user:
+
+        return
+
+    if chat.type not in (
+        ChatType.GROUP,
+        ChatType.SUPERGROUP,
+        ChatType.CHANNEL
+    ):
+
+        await update.effective_message.reply_text(
+            "❌ এই কমান্ড Group অথবা Channel-এ ব্যবহার করো।"
+        )
+        return
+
+    if not await is_admin(
+        chat.id,
+        user.id,
+        context
+    ):
+
+        await update.effective_message.reply_text(
+            "❌ শুধু Group/Channel Admin Register করতে পারবেন।"
+        )
+        return
+
+    if not await is_bot_admin(
+        chat.id,
+        context
+    ):
+
+        await update.effective_message.reply_text(
+            "❌ আগে Bot-কে Admin করো।"
+        )
+        return
+
+    save_chat(chat)
+
+    await update.effective_message.reply_text(
+        "✅ Successfully Registered!\n\n"
+        f"Name: {chat.title}\n"
+        f"ID: `{chat.id}`\n"
+        f"Type: {chat.type}",
+        parse_mode="Markdown"
+    )
+
+
+# ==========================================
+# GET USER'S MANAGED GROUPS / CHANNELS
+# ==========================================
+
+async def get_user_chats(
+    user_id,
+    chat_type,
+    context
+):
 
     with db() as conn:
 
-        rows = conn.execute(
+        chats = conn.execute(
             """
-            SELECT chat_id, title
+            SELECT chat_id, title, chat_type
             FROM chats
+            WHERE chat_type = ?
             ORDER BY title COLLATE NOCASE
-            """
+            """,
+            (chat_type,)
         ).fetchall()
 
-    groups = []
+    result = []
 
-    for row in rows:
+    for chat in chats:
 
-        chat_id = row["chat_id"]
+        chat_id = chat["chat_id"]
 
         user_admin = await is_admin(
             chat_id,
@@ -360,80 +426,75 @@ async def get_user_groups(user_id, context):
             context
         )
 
-        if not user_admin:
-            continue
-
         bot_admin = await is_bot_admin(
             chat_id,
             context
         )
 
-        if not bot_admin:
-            continue
+        if user_admin and bot_admin:
 
-        groups.append({
-            "chat_id": chat_id,
-            "title": row["title"]
-        })
+            result.append(chat)
 
-    return groups
+    return result
 
 
 # ==========================================
-# SAVE SELECTED GROUP
+# SAVE SELECTED GROUP / CHANNEL
 # ==========================================
 
-def save_selected_group(user_id, chat_id):
+def save_selected_chat(
+    user_id,
+    chat_id,
+    chat_type
+):
 
     with db() as conn:
 
         conn.execute(
             """
-            INSERT INTO user_group_selection (
+            INSERT OR REPLACE INTO user_selection
+            (
                 user_id,
-                chat_id
+                chat_id,
+                chat_type
             )
-            VALUES (?, ?)
-
-            ON CONFLICT(user_id)
-            DO UPDATE SET
-                chat_id = excluded.chat_id
+            VALUES (?, ?, ?)
             """,
             (
                 user_id,
-                chat_id
+                chat_id,
+                chat_type
             )
         )
 
 
 # ==========================================
-# GET SELECTED GROUP
+# GET SELECTED CHAT
 # ==========================================
 
-def get_selected_group(user_id):
+def get_selected_chat(user_id):
 
     with db() as conn:
 
-        row = conn.execute(
+        return conn.execute(
             """
-            SELECT chat_id
-            FROM user_group_selection
+            SELECT chat_id, chat_type
+            FROM user_selection
             WHERE user_id = ?
             """,
             (user_id,)
         ).fetchone()
 
-    if row:
-        return row["chat_id"]
-
-    return None
-
 
 # ==========================================
-# GET GROUP FOR COMMAND
+# GET MANAGED CHAT
 # ==========================================
 
-async def get_managed_group(update, context):
+async def get_managed_chat(
+    update,
+    context,
+    required_type=None
+):
 
     chat = update.effective_chat
     user = update.effective_user
@@ -441,129 +502,94 @@ async def get_managed_group(update, context):
     if not user:
         return None
 
-    # Command used inside a group
-
+    # Direct Group / Channel command
     if chat and chat.type in (
         ChatType.GROUP,
-        ChatType.SUPERGROUP
+        ChatType.SUPERGROUP,
+        ChatType.CHANNEL
     ):
 
-        chat_id = chat.id
+        if required_type and chat.type != required_type:
 
-        track_chat_record(chat)
-
-    # Command used in private chat
-
-    else:
-
-        chat_id = get_selected_group(
-            user.id
-        )
-
-        if not chat_id:
-
-            if update.effective_message:
-
-                await update.effective_message.reply_text(
-                    "Please select a group first.\n\n"
-                    "Open /panel and select your group."
-                )
-
+            await update.effective_message.reply_text(
+                "❌ এই অপশনটি সঠিক Chat Type-এ ব্যবহার করো।"
+            )
             return None
 
-    # Check user permission
-
-    if not await is_admin(
-        chat_id,
-        user.id,
-        context
-    ):
-
-        if update.effective_message:
+        if not await is_admin(
+            chat.id,
+            user.id,
+            context
+        ):
 
             await update.effective_message.reply_text(
-                "You are not an admin of this group."
+                "❌ তোমাকে এই Chat-এর Admin হতে হবে।"
             )
+            return None
 
-        return None
-
-    # Check bot permission
-
-    if not await is_bot_admin(
-        chat_id,
-        context
-    ):
-
-        if update.effective_message:
+        if not await is_bot_admin(
+            chat.id,
+            context
+        ):
 
             await update.effective_message.reply_text(
-                "The bot must be an administrator "
-                "in the selected group."
+                "❌ Bot-কে Admin করতে হবে।"
             )
+            return None
 
-        return None
+        return chat.id
 
-    return chat_id
+    # Private chat: use selected group/channel
+    if chat and chat.type == ChatType.PRIVATE:
 
+        selected = get_selected_chat(user.id)
 
-# ==========================================
-# REGISTER GROUP COMMAND
-# ==========================================
+        if not selected:
 
-async def register_group(update, context):
+            await update.effective_message.reply_text(
+                "❌ প্রথমে /start থেকে Group অথবা Channel Select করো।"
+            )
+            return None
 
-    chat = update.effective_chat
-    user = update.effective_user
+        chat_id = selected["chat_id"]
+        selected_type = selected["chat_type"]
 
-    if not chat or chat.type not in (
-        ChatType.GROUP,
-        ChatType.SUPERGROUP
-    ):
+        if required_type and selected_type != required_type:
 
-        await update.effective_message.reply_text(
-            "Use this command inside your group."
-        )
+            await update.effective_message.reply_text(
+                "❌ আগে সঠিক Group অথবা Channel Select করো।"
+            )
+            return None
 
-        return
+        if not await is_admin(
+            chat_id,
+            user.id,
+            context
+        ):
 
-    if not user:
+            await update.effective_message.reply_text(
+                "❌ তুমি নির্বাচিত Chat-এর Admin নও।"
+            )
+            return None
 
-        return
+        if not await is_bot_admin(
+            chat_id,
+            context
+        ):
 
-    if not await is_admin(
-        chat.id,
-        user.id,
-        context
-    ):
+            await update.effective_message.reply_text(
+                "❌ Bot-এর Admin Permission নেই।"
+            )
+            return None
 
-        await update.effective_message.reply_text(
-            "Only group admins can register this group."
-        )
+        return chat_id
 
-        return
-
-    if not await is_bot_admin(
-        chat.id,
-        context
-    ):
-
-        await update.effective_message.reply_text(
-            "Please make the bot an administrator first."
-        )
-
-        return
-
-    track_chat_record(chat)
-
-    await update.effective_message.reply_text(
-        "Group registered successfully!\n\n"
-        f"Group: {chat.title}\n"
-        "Now open the bot in private chat and use /panel."
-    )
+    return None
     # ==========================================
-# VERSION 1 - PART 3/15
-# DASHBOARD & GROUP SELECTION
+# VERSION 2 - PART 3/15
+# MAIN DASHBOARD & CHAT SELECTION
 # ==========================================
+
 
 # ==========================================
 # MAIN DASHBOARD KEYBOARD
@@ -575,26 +601,22 @@ def main_dashboard_keyboard():
 
         [
             InlineKeyboardButton(
-                "📂 Select Group",
-                callback_data="dashboard:groups"
+                "👥 Select Group",
+                callback_data="menu:groups"
             )
         ],
 
         [
             InlineKeyboardButton(
-                "⚙️ Settings",
-                callback_data="dashboard:settings"
-            ),
-            InlineKeyboardButton(
-                "👋 Welcome",
-                callback_data="dashboard:welcome"
+                "📢 Select Channel",
+                callback_data="menu:channels"
             )
         ],
 
         [
             InlineKeyboardButton(
-                "📋 Help & Guide",
-                callback_data="dashboard:help"
+                "📚 Help & Guide",
+                callback_data="menu:help"
             )
         ]
 
@@ -604,36 +626,35 @@ def main_dashboard_keyboard():
 
 
 # ==========================================
-# GROUP LIST KEYBOARD
+# CHAT LIST KEYBOARD
 # ==========================================
 
-def group_list_keyboard(groups):
+def chat_list_keyboard(chats, chat_type):
 
     keyboard = []
 
-    for group in groups:
-
-        chat_id = group["chat_id"]
-        title = group["title"]
+    for chat in chats:
 
         keyboard.append([
             InlineKeyboardButton(
-                f"👥 {title[:35]}",
-                callback_data=f"select_group:{chat_id}"
+                f"📁 {chat['title'][:35]}",
+                callback_data=(
+                    f"choose:{chat_type}:{chat['chat_id']}"
+                )
             )
         ])
 
     keyboard.append([
         InlineKeyboardButton(
-            "🔄 Refresh Groups",
-            callback_data="refresh_groups"
+            "🔄 Refresh",
+            callback_data=f"refresh:{chat_type}"
         )
     ])
 
     keyboard.append([
         InlineKeyboardButton(
-            "⬅️ Back",
-            callback_data="dashboard:home"
+            "🏠 Main Menu",
+            callback_data="menu:home"
         )
     ])
 
@@ -641,64 +662,50 @@ def group_list_keyboard(groups):
 
 
 # ==========================================
-# GROUP DASHBOARD KEYBOARD
+# GROUP / CHANNEL DASHBOARD KEYBOARD
 # ==========================================
 
-def group_dashboard_keyboard():
+def chat_dashboard_keyboard(chat_type):
 
     keyboard = [
 
         [
             InlineKeyboardButton(
-                "➕ Add Filter",
-                callback_data="dashboard:addfilter"
+                "🔎 Text Filters",
+                callback_data="feature:text"
             ),
-            InlineKeyboardButton(
-                "📋 Filters",
-                callback_data="dashboard:filters"
-            )
-        ],
-
-        [
             InlineKeyboardButton(
                 "🔘 Button Filters",
-                callback_data="dashboard:buttons"
+                callback_data="feature:button"
+            )
+        ],
+
+        [
+            InlineKeyboardButton(
+                "📁 Media Filters",
+                callback_data="feature:media"
             ),
             InlineKeyboardButton(
-                "🎵 Mic Filters",
-                callback_data="dashboard:mic"
+                "⚙️ Settings",
+                callback_data="feature:settings"
             )
         ],
 
         [
             InlineKeyboardButton(
-                "🖼 Media Filters",
-                callback_data="dashboard:media"
-            )
-        ],
-
-        [
-            InlineKeyboardButton(
-                "👋 Welcome Settings",
-                callback_data="dashboard:welcome"
+                "👋 Welcome",
+                callback_data="feature:welcome"
             ),
             InlineKeyboardButton(
-                "⚙️ Group Settings",
-                callback_data="dashboard:settings"
+                "🛡 Anti-Spam",
+                callback_data="feature:antispam"
             )
         ],
 
         [
             InlineKeyboardButton(
-                "🔄 Change Group",
-                callback_data="dashboard:groups"
-            )
-        ],
-
-        [
-            InlineKeyboardButton(
-                "🏠 Main Menu",
-                callback_data="dashboard:home"
+                "🔙 Main Menu",
+                callback_data="menu:home"
             )
         ]
 
@@ -711,153 +718,77 @@ def group_dashboard_keyboard():
 # SHOW MAIN DASHBOARD
 # ==========================================
 
-async def show_dashboard(update, context):
-
-    user = update.effective_user
-
-    if not user:
-        return
-
-    selected = get_selected_group(user.id)
+async def show_main_dashboard(
+    update,
+    context
+):
 
     text = (
         "🤖 TEACH GURU FILTER BOT\n\n"
-        "Welcome to your control panel.\n\n"
-        "Select a group to manage filters "
-        "and settings."
+        "Welcome to your control panel!\n\n"
+        "Select an option below:\n\n"
+        "👥 Manage your Telegram Groups\n"
+        "📢 Manage your Telegram Channels\n"
+        "📚 Read Help & Guide"
     )
 
-    if selected:
+    if update.callback_query:
 
-        if (
-            await is_admin(selected, user.id, context)
-            and await is_bot_admin(selected, context)
-        ):
+        query = update.callback_query
 
-            with db() as conn:
+        await query.answer()
 
-                row = conn.execute(
-                    """
-                    SELECT title
-                    FROM chats
-                    WHERE chat_id = ?
-                    """,
-                    (selected,)
-                ).fetchone()
-
-            if row:
-
-                text += (
-                    "\n\n📌 Selected Group: "
-                    f"{row['title']}"
-                )
-
-                keyboard = group_dashboard_keyboard()
-
-            else:
-
-                keyboard = main_dashboard_keyboard()
-
-        else:
-
-            keyboard = main_dashboard_keyboard()
+        await query.edit_message_text(
+            text,
+            reply_markup=main_dashboard_keyboard()
+        )
 
     else:
 
-        keyboard = main_dashboard_keyboard()
-
-    await update.effective_message.reply_text(
-        text,
-        reply_markup=keyboard
-    )
+        await update.effective_message.reply_text(
+            text,
+            reply_markup=main_dashboard_keyboard()
+        )
 
 
 # ==========================================
 # SHOW GROUP LIST
 # ==========================================
 
-async def show_group_list(update, context):
-
-    user = update.effective_user
-
-    if not user:
-        return
-
-    groups = await get_user_groups(
-        user.id,
-        context
-    )
-
-    if not groups:
-
-        text = (
-            "❌ No available groups found.\n\n"
-            "Make sure:\n"
-            "1. You are a group admin.\n"
-            "2. The bot is a group admin.\n"
-            "3. You used /registergroup inside the group."
-        )
-
-        await update.effective_message.reply_text(
-            text,
-            reply_markup=InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton(
-                        "🔄 Refresh",
-                        callback_data="refresh_groups"
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        "⬅️ Back",
-                        callback_data="dashboard:home"
-                    )
-                ]
-            ])
-        )
-
-        return
-
-    await update.effective_message.reply_text(
-        "📂 SELECT YOUR GROUP\n\n"
-        "Choose a group to manage:",
-        reply_markup=group_list_keyboard(groups)
-    )
-
-
-# ==========================================
-# SHOW GROUP LIST FROM CALLBACK
-# ==========================================
-
-async def show_group_list_from_callback(
+async def show_group_list(
     query,
     context
 ):
 
-    user = query.from_user
+    await query.answer()
 
-    groups = await get_user_groups(
-        user.id,
+    user_id = query.from_user.id
+
+    chats = await get_user_chats(
+        user_id,
+        ChatType.SUPERGROUP,
         context
     )
 
-    if not groups:
+    normal_groups = await get_user_chats(
+        user_id,
+        ChatType.GROUP,
+        context
+    )
+
+    chats = chats + normal_groups
+
+    if not chats:
 
         await query.edit_message_text(
-            "❌ No available groups found.\n\n"
-            "Use /registergroup inside your group "
-            "after making the bot an administrator.",
+            "❌ কোনো Registered Group পাওয়া যায়নি.\n\n"
+            "প্রথমে Bot-কে Group-এ Admin করো।\n"
+            "তারপর Group-এ /registergroup চালাও।",
             reply_markup=InlineKeyboardMarkup([
                 [
                     InlineKeyboardButton(
-                        "🔄 Refresh",
-                        callback_data="refresh_groups"
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        "⬅️ Back",
-                        callback_data="dashboard:home"
+                        "🔙 Main Menu",
+                        callback_data="menu:home"
                     )
                 ]
             ])
@@ -866,116 +797,104 @@ async def show_group_list_from_callback(
         return
 
     await query.edit_message_text(
-        "📂 SELECT YOUR GROUP\n\n"
-        "Choose a group to manage:",
-        reply_markup=group_list_keyboard(groups)
+        "👥 SELECT YOUR GROUP\n\n"
+        "যে Group পরিচালনা করতে চাও সেটি নির্বাচন করো:",
+        reply_markup=chat_list_keyboard(
+            chats,
+            "group"
+        )
     )
 
 
 # ==========================================
-# SELECT GROUP CALLBACK
+# SHOW CHANNEL LIST
 # ==========================================
 
-async def select_group_callback(
-    update,
+async def show_channel_list(
+    query,
     context
 ):
 
-    query = update.callback_query
+    await query.answer()
 
-    user = query.from_user
+    user_id = query.from_user.id
+
+    chats = await get_user_chats(
+        user_id,
+        ChatType.CHANNEL,
+        context
+    )
+
+    if not chats:
+
+        await query.edit_message_text(
+            "❌ কোনো Registered Channel পাওয়া যায়নি।\n\n"
+            "Bot-কে Channel Admin করো।\n"
+            "তারপর Channel-এ /registergroup চালাও।",
+            reply_markup=InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton(
+                        "🔙 Main Menu",
+                        callback_data="menu:home"
+                    )
+                ]
+            ])
+        )
+
+        return
+
+    await query.edit_message_text(
+        "📢 SELECT YOUR CHANNEL\n\n"
+        "যে Channel পরিচালনা করতে চাও সেটি নির্বাচন করো:",
+        reply_markup=chat_list_keyboard(
+            chats,
+            "channel"
+        )
+    )
+
+
+# ==========================================
+# SHOW SELECTED CHAT DASHBOARD
+# ==========================================
+
+async def show_chat_dashboard(
+    query,
+    context,
+    chat_id,
+    chat_type
+):
 
     try:
 
-        chat_id = int(
-            query.data.split(":", 1)[1]
+        chat = await context.bot.get_chat(
+            chat_id
         )
 
-    except (ValueError, IndexError):
+        save_chat(chat)
 
-        await query.answer(
-            "Invalid group selection.",
-            show_alert=True
+        save_selected_chat(
+            query.from_user.id,
+            chat_id,
+            chat_type
         )
 
-        return
-
-    if not await is_admin(
-        chat_id,
-        user.id,
-        context
-    ):
-
-        await query.answer(
-            "You are not an admin of this group.",
-            show_alert=True
+        await query.edit_message_text(
+            "✅ CHAT SELECTED SUCCESSFULLY!\n\n"
+            f"Name: {chat.title}\n"
+            f"ID: `{chat_id}`\n"
+            f"Type: {chat_type}\n\n"
+            "Select a management option:",
+            parse_mode="Markdown",
+            reply_markup=chat_dashboard_keyboard(
+                chat_type
+            )
         )
 
-        return
+    except TelegramError:
 
-    if not await is_bot_admin(
-        chat_id,
-        context
-    ):
-
-        await query.answer(
-            "Bot is not an admin in this group.",
-            show_alert=True
+        await query.edit_message_text(
+            "❌ Chat পাওয়া যায়নি অথবা Bot-এর Permission নেই।"
         )
-
-        return
-
-    save_selected_group(
-        user.id,
-        chat_id
-    )
-
-    with db() as conn:
-
-        row = conn.execute(
-            """
-            SELECT title
-            FROM chats
-            WHERE chat_id = ?
-            """,
-            (chat_id,)
-        ).fetchone()
-
-    title = (
-        row["title"]
-        if row else "Selected Group"
-    )
-
-    await query.answer(
-        "Group selected successfully!"
-    )
-
-    await query.edit_message_text(
-        f"✅ Group selected: {title}\n\n"
-        "Opening group dashboard...",
-        reply_markup=group_dashboard_keyboard()
-    )
-
-
-# ==========================================
-# REFRESH GROUPS CALLBACK
-# ==========================================
-
-async def refresh_groups_callback(
-    update,
-    context
-):
-
-    query = update.callback_query
-
-    await query.answer(
-        "Refreshing group list..."
-    )
-
-    await show_group_list_from_callback(
-        query,
-        context
-    )
 
 
 # ==========================================
@@ -989,104 +908,204 @@ async def dashboard_callback(
 
     query = update.callback_query
 
-    user = query.from_user
+    data = query.data
 
-    action = query.data.split(":", 1)[1]
+    if data == "menu:home":
 
-    await query.answer()
+        await show_main_dashboard(
+            update,
+            context
+        )
 
-    if action == "home":
+    elif data == "menu:groups":
+
+        await show_group_list(
+            query,
+            context
+        )
+
+    elif data == "menu:channels":
+
+        await show_channel_list(
+            query,
+            context
+        )
+
+    elif data == "menu:help":
+
+        await query.answer()
 
         await query.edit_message_text(
-            "🤖 TEACH GURU FILTER BOT\n\n"
-            "Main Dashboard",
-            reply_markup=main_dashboard_keyboard()
+            "📚 HELP & GUIDE\n\n"
+            "👥 Select Group - Manage Groups\n"
+            "📢 Select Channel - Manage Channels\n\n"
+            "Commands:\n"
+            "/start - Open Dashboard\n"
+            "/help - Help Menu\n"
+            "/guide - Full Guide\n"
+            "/registergroup - Register Group/Channel\n"
+            "/add - Add Text Filter\n"
+            "/del - Delete Text Filter\n"
+            "/filters - View Filters\n"
+            "/auto on - Enable Auto Filter\n"
+            "/auto off - Disable Auto Filter\n"
+            "/antispam on - Enable Anti-Spam\n"
+            "/antispam off - Disable Anti-Spam",
+            reply_markup=InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton(
+                        "🔙 Main Menu",
+                        callback_data="menu:home"
+                    )
+                ]
+            ])
+        )
+
+
+# ==========================================
+# SELECT GROUP / CHANNEL CALLBACK
+# ==========================================
+
+async def select_chat_callback(
+    update,
+    context
+):
+
+    query = update.callback_query
+
+    try:
+
+        _, chat_type, chat_id = query.data.split(":")
+
+        chat_id = int(chat_id)
+
+    except (ValueError, TypeError):
+
+        await query.answer(
+            "Invalid selection!",
+            show_alert=True
         )
 
         return
 
-    if action == "groups":
+    if chat_type == "group":
 
-        await show_group_list_from_callback(
-            query,
-            context
+        allowed_types = (
+            ChatType.GROUP,
+            ChatType.SUPERGROUP
+        )
+
+    elif chat_type == "channel":
+
+        allowed_types = (
+            ChatType.CHANNEL
+        ,)
+
+    else:
+
+        await query.answer(
+            "Invalid chat type!",
+            show_alert=True
         )
 
         return
 
-    if action == "welcome":
+    if not await is_admin(
+        chat_id,
+        query.from_user.id,
+        context
+    ):
 
-        chat_id = get_selected_group(user.id)
+        await query.answer(
+            "You are not an admin!",
+            show_alert=True
+        )
 
-        if not chat_id:
+        return
 
-            await query.edit_message_text(
-                "Please select a group first.",
-                reply_markup=main_dashboard_keyboard()
-            )
+    if not await is_bot_admin(
+        chat_id,
+        context
+    ):
 
-            return
+        await query.answer(
+            "Bot is not an admin!",
+            show_alert=True
+        )
 
-        if not await is_admin(
-            chat_id,
-            user.id,
-            context
-        ):
+        return
 
-            await query.edit_message_text(
-                "You are not an admin of this group."
-            )
+    try:
 
-            return
-
-        if not await is_bot_admin(
-            chat_id,
-            context
-        ):
-
-            await query.edit_message_text(
-                "Bot is not an admin in this group."
-            )
-
-            return
-
-        await show_welcome_menu(
-            query,
-            context,
+        chat = await context.bot.get_chat(
             chat_id
         )
 
-        return
+        if chat.type not in allowed_types:
 
-    if action == "settings":
+            await query.answer(
+                "Wrong chat type!",
+                show_alert=True
+            )
 
-        await query.edit_message_text(
-            "⚙️ GROUP SETTINGS\n\n"
-            "Settings options will be available "
-            "in the settings section.",
-            reply_markup=group_dashboard_keyboard()
+            return
+
+    except TelegramError:
+
+        await query.answer(
+            "Chat not accessible!",
+            show_alert=True
         )
 
         return
 
-    if action == "help":
+    await query.answer()
 
-        await query.edit_message_text(
-            "📋 HELP & GUIDE\n\n"
-            "Use /help to see all commands.\n"
-            "Use /guide for setup instructions.",
-            reply_markup=main_dashboard_keyboard()
-        )
-
-        return
-
-    await query.edit_message_text(
-        "This option will be available soon.",
-        reply_markup=group_dashboard_keyboard()
+    await show_chat_dashboard(
+        query,
+        context,
+        chat_id,
+        chat_type
     )
-    # ==========================================
-# VERSION 1 - PART 4/15
-# TEXT FILTER COMMANDS
+
+
+# ==========================================
+# REFRESH CHAT LIST
+# ==========================================
+
+async def refresh_chat_callback(
+    update,
+    context
+):
+
+    query = update.callback_query
+
+    try:
+
+        chat_type = query.data.split(":")[1]
+
+    except IndexError:
+
+        await query.answer("Invalid request!")
+
+        return
+
+    if chat_type == "group":
+
+        await show_group_list(
+            query,
+            context
+        )
+
+    elif chat_type == "channel":
+
+        await show_channel_list(
+            query,
+            context
+        )
+        # ==========================================
+# VERSION 2 - PART 4/15
+# TEXT FILTER SYSTEM
 # ==========================================
 
 
@@ -1094,31 +1113,12 @@ async def dashboard_callback(
 # ADD TEXT FILTER
 # ==========================================
 
-async def add_filter(update, context):
+async def add_filter(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
-    if not context.args:
-
-        await update.effective_message.reply_text(
-            "Usage:\n/add keyword reply message\n\n"
-            "Example:\n"
-            "/add hello Hello! Welcome to our group."
-        )
-
-        return
-
-    keyword = context.args[0].strip().lower()
-
-    reply = " ".join(context.args[1:]).strip()
-
-    if not keyword or not reply:
-
-        await update.effective_message.reply_text(
-            "Please provide both keyword and reply."
-        )
-
-        return
-
-    chat_id = await get_managed_group(
+    chat_id = await get_managed_chat(
         update,
         context
     )
@@ -1126,20 +1126,30 @@ async def add_filter(update, context):
     if not chat_id:
         return
 
+    if len(context.args) < 2:
+
+        await update.effective_message.reply_text(
+            "❌ Usage:\n"
+            "/add keyword reply message\n\n"
+            "Example:\n"
+            "/add hello Hello Welcome!"
+        )
+        return
+
+    keyword = context.args[0].strip().lower()
+
+    reply = " ".join(context.args[1:]).strip()
+
+    if not keyword or not reply:
+        return
+
     with db() as conn:
 
         conn.execute(
             """
-            INSERT INTO filters (
-                chat_id,
-                keyword,
-                reply
-            )
+            INSERT OR REPLACE INTO filters
+            (chat_id, keyword, reply)
             VALUES (?, ?, ?)
-
-            ON CONFLICT(chat_id, keyword)
-            DO UPDATE SET
-                reply = excluded.reply
             """,
             (
                 chat_id,
@@ -1149,9 +1159,11 @@ async def add_filter(update, context):
         )
 
     await update.effective_message.reply_text(
-        "✅ Text filter saved successfully!\n\n"
+        "✅ FILTER ADDED!\n\n"
         f"Keyword: {keyword}\n"
-        f"Reply: {reply}"
+        f"Reply: {reply}\n\n"
+        f"Chat ID: `{chat_id}`",
+        parse_mode="Markdown"
     )
 
 
@@ -1159,28 +1171,27 @@ async def add_filter(update, context):
 # DELETE TEXT FILTER
 # ==========================================
 
-async def delete_filter(update, context):
+async def delete_filter(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
-    if not context.args:
-
-        await update.effective_message.reply_text(
-            "Usage:\n/del keyword\n\n"
-            "Example:\n/del hello"
-        )
-
-        return
-
-    keyword = " ".join(
-        context.args
-    ).strip().lower()
-
-    chat_id = await get_managed_group(
+    chat_id = await get_managed_chat(
         update,
         context
     )
 
     if not chat_id:
         return
+
+    if not context.args:
+
+        await update.effective_message.reply_text(
+            "Usage:\n/del keyword"
+        )
+        return
+
+    keyword = context.args[0].strip().lower()
 
     with db() as conn:
 
@@ -1201,14 +1212,13 @@ async def delete_filter(update, context):
     if deleted:
 
         await update.effective_message.reply_text(
-            f"🗑 Filter deleted successfully!\n\n"
-            f"Keyword: {keyword}"
+            f"✅ Filter '{keyword}' deleted."
         )
 
     else:
 
         await update.effective_message.reply_text(
-            f"❌ Filter not found: {keyword}"
+            "❌ Filter not found."
         )
 
 
@@ -1216,9 +1226,12 @@ async def delete_filter(update, context):
 # LIST TEXT FILTERS
 # ==========================================
 
-async def list_filters(update, context):
+async def list_filters(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
-    chat_id = await get_managed_group(
+    chat_id = await get_managed_chat(
         update,
         context
     )
@@ -1233,7 +1246,7 @@ async def list_filters(update, context):
             SELECT keyword, reply
             FROM filters
             WHERE chat_id = ?
-            ORDER BY keyword COLLATE NOCASE
+            ORDER BY keyword
             """,
             (chat_id,)
         ).fetchall()
@@ -1241,83 +1254,34 @@ async def list_filters(update, context):
     if not rows:
 
         await update.effective_message.reply_text(
-            "📋 No text filters found in this group."
+            "📂 No text filters found."
         )
-
         return
 
-    message = "📋 TEXT FILTER LIST\n\n"
+    message = "📂 TEXT FILTER LIST\n\n"
 
-    for number, row in enumerate(rows, start=1):
+    for index, row in enumerate(rows, 1):
 
         message += (
-            f"{number}. {row['keyword']}\n"
-            f"   Reply: {row['reply'][:100]}\n\n"
+            f"{index}. {row['keyword']}\n"
+            f"Reply: {row['reply'][:150]}\n\n"
         )
-
-    # Telegram message length protection
-
-    if len(message) > 4000:
-
-        message = message[:3900]
-        message += "\n\n...List shortened."
 
     await update.effective_message.reply_text(
         message
     )
-    # ==========================================
-# VERSION 1 - PART 5/15
-# BUTTON FILTERS & MIC FILTERS
-# ==========================================
 
 
 # ==========================================
-# ADD BUTTON FILTER
+# AUTO FILTER COMMAND
 # ==========================================
 
-async def add_button_filter(update, context):
+async def auto_filter_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
-    raw = " ".join(context.args)
-
-    parts = [
-        item.strip()
-        for item in raw.split("|", 3)
-    ]
-
-    if len(parts) != 4:
-
-        await update.effective_message.reply_text(
-            "Usage:\n"
-            "/addbutton keyword | reply | button text | url\n\n"
-            "Example:\n"
-            "/addbutton app | Download here | Download | https://example.com"
-        )
-
-        return
-
-    keyword, reply, button_text, button_url = parts
-
-    if not all(parts):
-
-        await update.effective_message.reply_text(
-            "All four fields are required."
-        )
-
-        return
-
-    if not re.match(
-        r"^https?://",
-        button_url,
-        re.IGNORECASE
-    ):
-
-        await update.effective_message.reply_text(
-            "❌ URL must start with http:// or https://"
-        )
-
-        return
-
-    chat_id = await get_managed_group(
+    chat_id = await get_managed_chat(
         update,
         context
     )
@@ -1325,11 +1289,219 @@ async def add_button_filter(update, context):
     if not chat_id:
         return
 
+    if not context.args:
+
+        settings = get_settings(chat_id)
+
+        status = (
+            "ON" if settings["auto_filter"] else "OFF"
+        )
+
+        await update.effective_message.reply_text(
+            f"⚙️ Auto Filter: {status}\n\n"
+            "Enable: /auto on\n"
+            "Disable: /auto off"
+        )
+        return
+
+    action = context.args[0].lower()
+
+    if action not in ("on", "off"):
+
+        await update.effective_message.reply_text(
+            "❌ Use /auto on or /auto off"
+        )
+        return
+
+    value = 1 if action == "on" else 0
+
     with db() as conn:
 
         conn.execute(
             """
-            INSERT INTO button_filters (
+            INSERT OR IGNORE INTO settings (chat_id)
+            VALUES (?)
+            """,
+            (chat_id,)
+        )
+
+        conn.execute(
+            """
+            UPDATE settings
+            SET auto_filter = ?
+            WHERE chat_id = ?
+            """,
+            (
+                value,
+                chat_id
+            )
+        )
+
+    await update.effective_message.reply_text(
+        f"✅ Auto Filter {action.upper()} successfully."
+    )
+
+
+# ==========================================
+# AUTO FILTER MESSAGE HANDLER
+# ==========================================
+
+async def auto_filter_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    message = update.effective_message
+    chat = update.effective_chat
+
+    if not message or not chat:
+        return
+
+    if chat.type not in (
+        ChatType.GROUP,
+        ChatType.SUPERGROUP,
+        ChatType.CHANNEL
+    ):
+        return
+
+    if message.from_user and message.from_user.is_bot:
+        return
+
+    # Only process text and captions
+    text = message.text or message.caption
+
+    if not text:
+        return
+
+    with db() as conn:
+
+        settings = conn.execute(
+            """
+            SELECT auto_filter
+            FROM settings
+            WHERE chat_id = ?
+            """,
+            (chat.id,)
+        ).fetchone()
+
+        if not settings or not settings["auto_filter"]:
+            return
+
+        rows = conn.execute(
+            """
+            SELECT keyword, reply
+            FROM filters
+            WHERE chat_id = ?
+            """,
+            (chat.id,)
+        ).fetchall()
+
+    message_text = text.lower()
+
+    for row in rows:
+
+        keyword = row["keyword"].lower()
+
+        if keyword in message_text:
+
+            try:
+
+                await message.reply_text(
+                    row["reply"]
+                )
+
+            except TelegramError:
+
+                logger.exception(
+                    "Auto filter reply failed."
+                )
+
+            return
+
+
+# ==========================================
+# TARGET GROUP CHECK
+# ==========================================
+
+def is_target_group(chat_id):
+
+    return chat_id == TARGET_GROUP_ID
+    # ==========================================
+# VERSION 2 - PART 5/15
+# BUTTON FILTER SYSTEM
+# ==========================================
+
+
+# ==========================================
+# PARSE BUTTON FILTER INPUT
+# ==========================================
+
+def parse_button_input(text):
+
+    parts = [
+        item.strip()
+        for item in text.split("|")
+    ]
+
+    if len(parts) != 4:
+        return None
+
+    keyword, reply, button_text, button_url = parts
+
+    if not all(parts):
+        return None
+
+    if not button_url.startswith(("https://", "http://")):
+        return None
+
+    return (
+        keyword.lower(),
+        reply,
+        button_text,
+        button_url
+    )
+
+
+# ==========================================
+# ADD BUTTON FILTER
+# ==========================================
+
+async def add_button_filter(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    chat_id = await get_managed_chat(
+        update,
+        context
+    )
+
+    if not chat_id:
+        return
+
+    raw = update.effective_message.text.partition(" ")[2].strip()
+
+    data = parse_button_input(raw)
+
+    if not data:
+
+        await update.effective_message.reply_text(
+            "❌ Wrong Format!\n\n"
+            "Use:\n"
+            "/addbutton keyword | reply | button text | URL\n\n"
+            "Example:\n"
+            "/addbutton rules | Read rules below | Open Rules | https://example.com"
+        )
+        return
+
+    keyword, reply, button_text, button_url = data
+
+    with db() as conn:
+
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO button_filters
+            (
                 chat_id,
                 keyword,
                 reply,
@@ -1337,16 +1509,10 @@ async def add_button_filter(update, context):
                 button_url
             )
             VALUES (?, ?, ?, ?, ?)
-
-            ON CONFLICT(chat_id, keyword)
-            DO UPDATE SET
-                reply = excluded.reply,
-                button_text = excluded.button_text,
-                button_url = excluded.button_url
             """,
             (
                 chat_id,
-                keyword.lower(),
+                keyword,
                 reply,
                 button_text,
                 button_url
@@ -1354,7 +1520,7 @@ async def add_button_filter(update, context):
         )
 
     await update.effective_message.reply_text(
-        "✅ Button filter saved!\n\n"
+        "✅ BUTTON FILTER ADDED!\n\n"
         f"Keyword: {keyword}\n"
         f"Button: {button_text}"
     )
@@ -1364,27 +1530,27 @@ async def add_button_filter(update, context):
 # DELETE BUTTON FILTER
 # ==========================================
 
-async def delete_button_filter(update, context):
+async def delete_button_filter(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
-    if not context.args:
-
-        await update.effective_message.reply_text(
-            "Usage: /delbutton keyword"
-        )
-
-        return
-
-    keyword = " ".join(
-        context.args
-    ).strip().lower()
-
-    chat_id = await get_managed_group(
+    chat_id = await get_managed_chat(
         update,
         context
     )
 
     if not chat_id:
         return
+
+    if not context.args:
+
+        await update.effective_message.reply_text(
+            "Usage:\n/delbutton keyword"
+        )
+        return
+
+    keyword = context.args[0].strip().lower()
 
     with db() as conn:
 
@@ -1394,13 +1560,16 @@ async def delete_button_filter(update, context):
             WHERE chat_id = ?
             AND keyword = ?
             """,
-            (chat_id, keyword)
+            (
+                chat_id,
+                keyword
+            )
         )
 
     if cursor.rowcount:
 
         await update.effective_message.reply_text(
-            f"🗑 Button filter deleted: {keyword}"
+            f"✅ Button filter '{keyword}' deleted."
         )
 
     else:
@@ -1414,53 +1583,32 @@ async def delete_button_filter(update, context):
 # EDIT BUTTON FILTER
 # ==========================================
 
-async def edit_button_filter(update, context):
+async def edit_button_filter(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
-    raw = " ".join(context.args)
-
-    parts = [
-        item.strip()
-        for item in raw.split("|", 3)
-    ]
-
-    if len(parts) != 4:
-
-        await update.effective_message.reply_text(
-            "Usage:\n"
-            "/editbutton keyword | reply | button text | url"
-        )
-
-        return
-
-    keyword, reply, button_text, button_url = parts
-
-    if not all(parts):
-
-        await update.effective_message.reply_text(
-            "All fields are required."
-        )
-
-        return
-
-    if not re.match(
-        r"^https?://",
-        button_url,
-        re.IGNORECASE
-    ):
-
-        await update.effective_message.reply_text(
-            "Invalid URL."
-        )
-
-        return
-
-    chat_id = await get_managed_group(
+    chat_id = await get_managed_chat(
         update,
         context
     )
 
     if not chat_id:
         return
+
+    raw = update.effective_message.text.partition(" ")[2].strip()
+
+    data = parse_button_input(raw)
+
+    if not data:
+
+        await update.effective_message.reply_text(
+            "❌ Wrong Format!\n\n"
+            "/editbutton keyword | reply | button text | URL"
+        )
+        return
+
+    keyword, reply, button_text, button_url = data
 
     with db() as conn:
 
@@ -1478,68 +1626,35 @@ async def edit_button_filter(update, context):
                 button_text,
                 button_url,
                 chat_id,
-                keyword.lower()
+                keyword
             )
         )
 
     if cursor.rowcount:
 
         await update.effective_message.reply_text(
-            "✅ Button filter updated."
+            "✅ BUTTON FILTER UPDATED!\n\n"
+            f"Keyword: {keyword}\n"
+            f"Button: {button_text}"
         )
 
     else:
 
         await update.effective_message.reply_text(
-            "❌ Button filter not found."
+            "❌ Filter not found. Add it first using /addbutton."
         )
 
 
 # ==========================================
-# ADD MIC FILTER
+# LIST BUTTON FILTERS
 # ==========================================
 
-async def add_mic_filter(update, context):
+async def list_button_filters(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
-    raw = " ".join(context.args)
-
-    parts = [
-        item.strip()
-        for item in raw.split("|", 3)
-    ]
-
-    if len(parts) != 4:
-
-        await update.effective_message.reply_text(
-            "Usage:\n"
-            "/addmic keyword | reply | button text | url"
-        )
-
-        return
-
-    keyword, reply, button_text, button_url = parts
-
-    if not all(parts):
-
-        await update.effective_message.reply_text(
-            "All fields are required."
-        )
-
-        return
-
-    if not re.match(
-        r"^https?://",
-        button_url,
-        re.IGNORECASE
-    ):
-
-        await update.effective_message.reply_text(
-            "Invalid URL."
-        )
-
-        return
-
-    chat_id = await get_managed_group(
+    chat_id = await get_managed_chat(
         update,
         context
     )
@@ -1549,88 +1664,120 @@ async def add_mic_filter(update, context):
 
     with db() as conn:
 
-        conn.execute(
+        rows = conn.execute(
             """
-            INSERT INTO button_filters (
-                chat_id,
-                keyword,
-                reply,
-                button_text,
-                button_url
-            )
-            VALUES (?, ?, ?, ?, ?)
-
-            ON CONFLICT(chat_id, keyword)
-            DO UPDATE SET
-                reply = excluded.reply,
-                button_text = excluded.button_text,
-                button_url = excluded.button_url
-            """,
-            (
-                chat_id,
-                "mic:" + keyword.lower(),
-                reply,
-                button_text,
-                button_url
-            )
-        )
-
-    await update.effective_message.reply_text(
-        "✅ Mic filter saved successfully!"
-    )
-
-
-# ==========================================
-# DELETE MIC FILTER
-# ==========================================
-
-async def delete_mic_filter(update, context):
-
-    if not context.args:
-
-        await update.effective_message.reply_text(
-            "Usage: /delmic keyword"
-        )
-
-        return
-
-    keyword = "mic:" + " ".join(
-        context.args
-    ).strip().lower()
-
-    chat_id = await get_managed_group(
-        update,
-        context
-    )
-
-    if not chat_id:
-        return
-
-    with db() as conn:
-
-        cursor = conn.execute(
-            """
-            DELETE FROM button_filters
+            SELECT keyword, button_text
+            FROM button_filters
             WHERE chat_id = ?
-            AND keyword = ?
+            ORDER BY keyword
             """,
-            (chat_id, keyword)
-        )
+            (chat_id,)
+        ).fetchall()
 
-    if cursor.rowcount:
-
-        await update.effective_message.reply_text(
-            "🗑 Mic filter deleted."
-        )
-
-    else:
+    if not rows:
 
         await update.effective_message.reply_text(
-            "❌ Mic filter not found."
+            "📂 No button filters found."
         )
-        # ==========================================
-# VERSION 1 - PART 6/15
-# MEDIA FILTER COMMANDS
+        return
+
+    text = "🔘 BUTTON FILTERS\n\n"
+
+    for index, row in enumerate(rows, 1):
+
+        text += (
+            f"{index}. {row['keyword']}\n"
+            f"Button: {row['button_text']}\n\n"
+        )
+
+    await update.effective_message.reply_text(text)
+
+
+# ==========================================
+# BUTTON FILTER AUTO REPLY
+# ==========================================
+
+async def button_filter_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    message = update.effective_message
+    chat = update.effective_chat
+
+    if not message or not chat:
+        return
+
+    if chat.type not in (
+        ChatType.GROUP,
+        ChatType.SUPERGROUP,
+        ChatType.CHANNEL
+    ):
+        return
+
+    if message.from_user and message.from_user.is_bot:
+        return
+
+    text = message.text or message.caption
+
+    if not text:
+        return
+
+    with db() as conn:
+
+        settings = conn.execute(
+            """
+            SELECT auto_filter
+            FROM settings
+            WHERE chat_id = ?
+            """,
+            (chat.id,)
+        ).fetchone()
+
+        if not settings or not settings["auto_filter"]:
+            return
+
+        rows = conn.execute(
+            """
+            SELECT keyword, reply, button_text, button_url
+            FROM button_filters
+            WHERE chat_id = ?
+            """,
+            (chat.id,)
+        ).fetchall()
+
+    message_text = text.lower()
+
+    for row in rows:
+
+        if row["keyword"].lower() in message_text:
+
+            keyboard = InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton(
+                        row["button_text"],
+                        url=row["button_url"]
+                    )
+                ]
+            ])
+
+            try:
+
+                await message.reply_text(
+                    row["reply"],
+                    reply_markup=keyboard
+                )
+
+            except TelegramError:
+
+                logger.exception(
+                    "Button filter reply failed."
+                )
+
+            return
+            # ==========================================
+# VERSION 2 - PART 6/15
+# MEDIA FILTER SYSTEM
 # ==========================================
 
 
@@ -1643,11 +1790,7 @@ SUPPORTED_MEDIA_TYPES = [
     "video",
     "apk",
     "pdf",
-    "document",
-    "audio",
-    "voice",
-    "animation",
-    "sticker"
+    "document"
 ]
 
 
@@ -1655,47 +1798,12 @@ SUPPORTED_MEDIA_TYPES = [
 # ADD MEDIA FILTER
 # ==========================================
 
-async def add_media_filter(update, context):
+async def add_media_filter(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
-    raw = " ".join(context.args)
-
-    parts = raw.split("|", 1)
-
-    if len(parts) != 2:
-
-        await update.effective_message.reply_text(
-            "Usage:\n"
-            "/addmedia type | reply message\n\n"
-            "Supported types:\n"
-            + ", ".join(SUPPORTED_MEDIA_TYPES)
-            + "\n\nExample:\n"
-            "/addmedia photo | Thanks for sharing a photo!"
-        )
-
-        return
-
-    media_type = parts[0].strip().lower()
-    reply = parts[1].strip()
-
-    if media_type not in SUPPORTED_MEDIA_TYPES:
-
-        await update.effective_message.reply_text(
-            "❌ Unsupported media type.\n\n"
-            "Supported types:\n"
-            + ", ".join(SUPPORTED_MEDIA_TYPES)
-        )
-
-        return
-
-    if not reply:
-
-        await update.effective_message.reply_text(
-            "Reply message cannot be empty."
-        )
-
-        return
-
-    chat_id = await get_managed_group(
+    chat_id = await get_managed_chat(
         update,
         context
     )
@@ -1703,20 +1811,57 @@ async def add_media_filter(update, context):
     if not chat_id:
         return
 
+    raw = update.effective_message.text.partition(" ")[2].strip()
+
+    if not raw:
+
+        await update.effective_message.reply_text(
+            "❌ Wrong Format!\n\n"
+            "Use:\n"
+            "/addmedia type | reply message\n\n"
+            "Example:\n"
+            "/addmedia apk | Here is the latest APK."
+        )
+        return
+
+    if "|" not in raw:
+
+        await update.effective_message.reply_text(
+            "❌ Use this format:\n"
+            "/addmedia type | reply message"
+        )
+        return
+
+    media_type, reply = [
+        item.strip()
+        for item in raw.split("|", 1)
+    ]
+
+    media_type = media_type.lower()
+
+    if media_type not in SUPPORTED_MEDIA_TYPES:
+
+        await update.effective_message.reply_text(
+            "❌ Unsupported media type.\n\n"
+            "Available types:\n"
+            "photo, video, apk, pdf, document"
+        )
+        return
+
+    if not reply:
+
+        await update.effective_message.reply_text(
+            "❌ Reply message cannot be empty."
+        )
+        return
+
     with db() as conn:
 
         conn.execute(
             """
-            INSERT INTO media_filters (
-                chat_id,
-                media_type,
-                reply
-            )
+            INSERT OR REPLACE INTO media_filters
+            (chat_id, media_type, reply)
             VALUES (?, ?, ?)
-
-            ON CONFLICT(chat_id, media_type)
-            DO UPDATE SET
-                reply = excluded.reply
             """,
             (
                 chat_id,
@@ -1726,7 +1871,7 @@ async def add_media_filter(update, context):
         )
 
     await update.effective_message.reply_text(
-        "✅ Media filter saved!\n\n"
+        "✅ MEDIA FILTER ADDED!\n\n"
         f"Type: {media_type}\n"
         f"Reply: {reply}"
     )
@@ -1736,34 +1881,33 @@ async def add_media_filter(update, context):
 # DELETE MEDIA FILTER
 # ==========================================
 
-async def delete_media_filter(update, context):
+async def delete_media_filter(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    chat_id = await get_managed_chat(
+        update,
+        context
+    )
+
+    if not chat_id:
+        return
 
     if not context.args:
 
         await update.effective_message.reply_text(
-            "Usage: /delmedia media_type"
+            "Usage:\n/delmedia media_type"
         )
-
         return
 
-    media_type = " ".join(
-        context.args
-    ).strip().lower()
+    media_type = context.args[0].strip().lower()
 
     if media_type not in SUPPORTED_MEDIA_TYPES:
 
         await update.effective_message.reply_text(
             "❌ Invalid media type."
         )
-
-        return
-
-    chat_id = await get_managed_group(
-        update,
-        context
-    )
-
-    if not chat_id:
         return
 
     with db() as conn:
@@ -1783,7 +1927,7 @@ async def delete_media_filter(update, context):
     if cursor.rowcount:
 
         await update.effective_message.reply_text(
-            f"🗑 Media filter deleted: {media_type}"
+            f"✅ {media_type} media filter deleted."
         )
 
     else:
@@ -1797,9 +1941,12 @@ async def delete_media_filter(update, context):
 # LIST MEDIA FILTERS
 # ==========================================
 
-async def list_media_filters(update, context):
+async def list_media_filters(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
-    chat_id = await get_managed_group(
+    chat_id = await get_managed_chat(
         update,
         context
     )
@@ -1824,150 +1971,148 @@ async def list_media_filters(update, context):
         await update.effective_message.reply_text(
             "📂 No media filters found."
         )
-
         return
 
-    message = "📂 MEDIA FILTER LIST\n\n"
+    text = "📂 MEDIA FILTER LIST\n\n"
 
-    for number, row in enumerate(rows, start=1):
+    for index, row in enumerate(rows, 1):
 
-        message += (
-            f"{number}. {row['media_type']}\n"
-            f"   Reply: {row['reply'][:100]}\n\n"
+        text += (
+            f"{index}. {row['media_type']}\n"
+            f"Reply: {row['reply']}\n\n"
         )
 
-    if len(message) > 4000:
-
-        message = message[:3900]
-        message += "\n\n...List shortened."
-
-    await update.effective_message.reply_text(
-        message
-    )
-    # ==========================================
-# VERSION 1 - PART 7/15
-# ADVANCED WELCOME SETTINGS
-# ==========================================
+    await update.effective_message.reply_text(text)
 
 
 # ==========================================
-# WELCOME KEYBOARD
+# DETECT MEDIA TYPE
 # ==========================================
 
-def welcome_keyboard(chat_id):
+def detect_media_type(message):
 
-    keyboard = [
+    if message.photo:
+        return "photo"
 
-        [
-            InlineKeyboardButton(
-                "🟢 Turn ON",
-                callback_data="welcome:on"
-            ),
-            InlineKeyboardButton(
-                "🔴 Turn OFF",
-                callback_data="welcome:off"
-            )
-        ],
+    if message.video:
+        return "video"
 
-        [
-            InlineKeyboardButton(
-                "✏️ Customize Message",
-                callback_data="welcome:customize"
-            )
-        ],
+    if message.document:
 
-        [
-            InlineKeyboardButton(
-                "♾ Always Send",
-                callback_data="welcome:always"
-            )
-        ],
+        document = message.document
 
-        [
-            InlineKeyboardButton(
-                "👤 Send 1st Join Only",
-                callback_data="welcome:first"
-            )
-        ],
+        file_name = (
+            document.file_name or ""
+        ).lower()
 
-        [
-            InlineKeyboardButton(
-                "🗑 Delete Last Message",
-                callback_data="welcome:delete"
-            )
-        ],
+        mime_type = (
+            document.mime_type or ""
+        ).lower()
 
-        [
-            InlineKeyboardButton(
-                "⬅️ Back to Dashboard",
-                callback_data="dashboard:home"
-            )
-        ]
+        if (
+            file_name.endswith(".apk")
+            or mime_type == "application/vnd.android.package-archive"
+        ):
+            return "apk"
 
-    ]
+        if (
+            file_name.endswith(".pdf")
+            or mime_type == "application/pdf"
+        ):
+            return "pdf"
 
-    return InlineKeyboardMarkup(keyboard)
+        return "document"
+
+    return None
 
 
 # ==========================================
-# SHOW WELCOME MENU
+# MEDIA FILTER AUTO REPLY
 # ==========================================
 
-async def show_welcome_menu(query, context, chat_id):
-
-    settings = get_settings(chat_id)
-
-    enabled = (
-        "ON 🟢"
-        if settings["welcome_enabled"]
-        else "OFF 🔴"
-    )
-
-    mode = settings["welcome_mode"]
-
-    if mode == "always":
-        mode_text = "Always Send"
-
-    else:
-        mode_text = "Send 1st Join Only"
-
-    message = (
-        "👋 WELCOME SETTINGS\n\n"
-        f"Status: {enabled}\n"
-        f"Mode: {mode_text}\n\n"
-        "Choose an option below:"
-    )
-
-    await query.edit_message_text(
-        message,
-        reply_markup=welcome_keyboard(chat_id)
-    )
-
-
-# ==========================================
-# SET WELCOME MESSAGE COMMAND
-# ==========================================
-
-async def set_welcome(update, context):
+async def media_filter_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
     message = update.effective_message
+    chat = update.effective_chat
 
-    if not context.args:
-
-        await message.reply_text(
-            "Usage:\n"
-            "/welcome Your welcome message\n\n"
-            "Available variables:\n"
-            "{name} = User name\n"
-            "{username} = Username\n"
-            "{group} = Group name\n\n"
-            "Example:\n"
-            "/welcome Welcome {name} to {group}!"
-        )
-
+    if not message or not chat:
         return
 
-    chat_id = await get_managed_group(
+    if chat.type not in (
+        ChatType.GROUP,
+        ChatType.SUPERGROUP,
+        ChatType.CHANNEL
+    ):
+        return
+
+    if message.from_user and message.from_user.is_bot:
+        return
+
+    media_type = detect_media_type(message)
+
+    if not media_type:
+        return
+
+    with db() as conn:
+
+        settings = conn.execute(
+            """
+            SELECT auto_filter
+            FROM settings
+            WHERE chat_id = ?
+            """,
+            (chat.id,)
+        ).fetchone()
+
+        if not settings or not settings["auto_filter"]:
+            return
+
+        row = conn.execute(
+            """
+            SELECT reply
+            FROM media_filters
+            WHERE chat_id = ?
+            AND media_type = ?
+            """,
+            (
+                chat.id,
+                media_type
+            )
+        ).fetchone()
+
+    if not row:
+        return
+
+    try:
+
+        await message.reply_text(
+            row["reply"]
+        )
+
+    except TelegramError:
+
+        logger.exception(
+            "Media filter reply failed."
+        )
+        # ==========================================
+# VERSION 2 - PART 7/15
+# WELCOME SYSTEM SETTINGS
+# ==========================================
+
+
+# ==========================================
+# SET WELCOME MESSAGE
+# ==========================================
+
+async def set_welcome(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    chat_id = await get_managed_chat(
         update,
         context
     )
@@ -1975,11 +2120,27 @@ async def set_welcome(update, context):
     if not chat_id:
         return
 
-    welcome_text = " ".join(
-        context.args
-    ).strip()
+    message = update.effective_message
+    welcome_text = message.text.partition(" ")[2].strip()
+
+    if not welcome_text:
+
+        await message.reply_text(
+            "❌ Welcome message missing!\n\n"
+            "Use:\n"
+            "/setwelcome Welcome {name} to our group!"
+        )
+        return
 
     with db() as conn:
+
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO settings (chat_id)
+            VALUES (?)
+            """,
+            (chat_id,)
+        )
 
         conn.execute(
             """
@@ -2002,9 +2163,12 @@ async def set_welcome(update, context):
 # DELETE WELCOME MESSAGE
 # ==========================================
 
-async def delete_welcome(update, context):
+async def delete_welcome(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
-    chat_id = await get_managed_group(
+    chat_id = await get_managed_chat(
         update,
         context
     )
@@ -2024,17 +2188,20 @@ async def delete_welcome(update, context):
         )
 
     await update.effective_message.reply_text(
-        "🗑 Welcome message removed."
+        "✅ Welcome message deleted."
     )
 
 
 # ==========================================
-# WELCOME SETTINGS COMMAND
+# WELCOME ON / OFF
 # ==========================================
 
-async def welcome_settings(update, context):
+async def welcome_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
-    chat_id = await get_managed_group(
+    chat_id = await get_managed_chat(
         update,
         context
     )
@@ -2042,267 +2209,214 @@ async def welcome_settings(update, context):
     if not chat_id:
         return
 
-    settings = get_settings(chat_id)
-
-    status = (
-        "ON 🟢"
-        if settings["welcome_enabled"]
-        else "OFF 🔴"
-    )
-
-    mode = settings["welcome_mode"]
-
-    await update.effective_message.reply_text(
-        "👋 WELCOME SETTINGS\n\n"
-        f"Status: {status}\n"
-        f"Mode: {mode}\n\n"
-        f"Message:\n{settings['welcome'] or 'Not set'}"
-    )
-    # ==========================================
-# VERSION 1 - PART 8/15
-# WELCOME CALLBACK & MEMBER SYSTEM
-# ==========================================
-
-
-# ==========================================
-# WELCOME CALLBACK
-# ==========================================
-
-async def welcome_callback(update, context):
-
-    query = update.callback_query
-    user = query.from_user
-
-    action = query.data.split(":", 1)[1]
-
-    chat_id = get_selected_group(user.id)
-
-    if not chat_id:
-
-        await query.answer(
-            "Please select a group first.",
-            show_alert=True
-        )
-
-        return
-
-    if not await is_admin(
-        chat_id,
-        user.id,
-        context
-    ):
-
-        await query.answer(
-            "You are not a group admin.",
-            show_alert=True
-        )
-
-        return
-
-    if not await is_bot_admin(
-        chat_id,
-        context
-    ):
-
-        await query.answer(
-            "Bot must be an administrator.",
-            show_alert=True
-        )
-
-        return
-
-    if action == "on":
+    if not context.args:
 
         with db() as conn:
 
-            conn.execute(
+            settings = conn.execute(
                 """
-                UPDATE settings
-                SET welcome_enabled = 1
+                SELECT welcome, welcome_enabled, welcome_mode
+                FROM settings
                 WHERE chat_id = ?
                 """,
                 (chat_id,)
-            )
+            ).fetchone()
 
-        await query.answer(
-            "Welcome enabled!"
-        )
-
-    elif action == "off":
-
-        with db() as conn:
-
-            conn.execute(
-                """
-                UPDATE settings
-                SET welcome_enabled = 0
-                WHERE chat_id = ?
-                """,
-                (chat_id,)
-            )
-
-        await query.answer(
-            "Welcome disabled!"
-        )
-
-    elif action == "always":
-
-        with db() as conn:
-
-            conn.execute(
-                """
-                UPDATE settings
-                SET welcome_mode = 'always'
-                WHERE chat_id = ?
-                """,
-                (chat_id,)
-            )
-
-        await query.answer(
-            "Always Send mode enabled!"
-        )
-
-    elif action == "first":
-
-        with db() as conn:
-
-            conn.execute(
-                """
-                UPDATE settings
-                SET welcome_mode = 'first'
-                WHERE chat_id = ?
-                """,
-                (chat_id,)
-            )
-
-        await query.answer(
-            "First Join Only mode enabled!"
-        )
-
-    elif action == "customize":
-
-        await query.answer()
-
-        await query.message.reply_text(
-            "✏️ CUSTOMIZE WELCOME MESSAGE\n\n"
-            "Send this command in the bot private chat:\n\n"
-            "/welcome Welcome {name} to {group}!\n\n"
-            "Variables:\n"
-            "{name} - Member name\n"
-            "{username} - Username\n"
-            "{group} - Group name"
-        )
-
-        return
-
-    elif action == "delete":
-
-        settings = get_settings(chat_id)
-
-        last_id = settings["last_welcome_message_id"]
-
-        if not last_id:
-
-            await query.answer(
-                "No welcome message found.",
-                show_alert=True
-            )
-
+        if not settings:
             return
 
-        try:
+        status = (
+            "ON" if settings["welcome_enabled"] else "OFF"
+        )
 
-            await context.bot.delete_message(
-                chat_id=chat_id,
-                message_id=last_id
-            )
+        await update.effective_message.reply_text(
+            "👋 WELCOME SETTINGS\n\n"
+            f"Status: {status}\n"
+            f"Mode: {settings['welcome_mode']}\n"
+            f"Message: {settings['welcome'] or 'Not set'}"
+        )
+        return
 
-            with db() as conn:
+    option = context.args[0].lower()
 
-                conn.execute(
-                    """
-                    UPDATE settings
-                    SET last_welcome_message_id = NULL
-                    WHERE chat_id = ?
-                    """,
-                    (chat_id,)
-                )
+    if option not in ("on", "off"):
 
-            await query.answer(
-                "Last welcome message deleted!"
-            )
+        await update.effective_message.reply_text(
+            "Use:\n/welcome on\n/welcome off"
+        )
+        return
 
-        except TelegramError:
-
-            await query.answer(
-                "Could not delete message. Check bot permissions.",
-                show_alert=True
-            )
-
-            return
-
-    await show_welcome_menu(
-        query,
-        context,
-        chat_id
-    )
-
-
-# ==========================================
-# FIRST JOIN CHECK
-# ==========================================
-
-def has_seen_welcome(chat_id, user_id):
-
-    with db() as conn:
-
-        row = conn.execute(
-            """
-            SELECT 1
-            FROM welcome_seen
-            WHERE chat_id = ?
-            AND user_id = ?
-            """,
-            (
-                chat_id,
-                user_id
-            )
-        ).fetchone()
-
-    return row is not None
-
-
-# ==========================================
-# SAVE FIRST JOIN MEMBER
-# ==========================================
-
-def save_welcome_seen(chat_id, user_id):
+    enabled = 1 if option == "on" else 0
 
     with db() as conn:
 
         conn.execute(
             """
-            INSERT OR IGNORE INTO welcome_seen (
-                chat_id,
-                user_id
-            )
-            VALUES (?, ?)
+            INSERT OR IGNORE INTO settings (chat_id)
+            VALUES (?)
+            """,
+            (chat_id,)
+        )
+
+        conn.execute(
+            """
+            UPDATE settings
+            SET welcome_enabled = ?
+            WHERE chat_id = ?
             """,
             (
-                chat_id,
-                user_id
+                enabled,
+                chat_id
             )
         )
+
+    await update.effective_message.reply_text(
+        f"✅ Welcome system turned {option.upper()}."
+    )
+
+
+# ==========================================
+# WELCOME MODE
+# ==========================================
+
+async def welcome_mode_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    chat_id = await get_managed_chat(
+        update,
+        context
+    )
+
+    if not chat_id:
+        return
+
+    if not context.args:
+
+        await update.effective_message.reply_text(
+            "Use:\n"
+            "/welcomemode always\n"
+            "/welcomemode once"
+        )
+        return
+
+    mode = context.args[0].lower()
+
+    if mode not in ("always", "once"):
+
+        await update.effective_message.reply_text(
+            "❌ Invalid mode.\n"
+            "Choose: always or once."
+        )
+        return
+
+    with db() as conn:
+
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO settings (chat_id)
+            VALUES (?)
+            """,
+            (chat_id,)
+        )
+
+        conn.execute(
+            """
+            UPDATE settings
+            SET welcome_mode = ?
+            WHERE chat_id = ?
+            """,
+            (
+                mode,
+                chat_id
+            )
+        )
+
+    await update.effective_message.reply_text(
+        f"✅ Welcome mode set to: {mode}"
+    )
+
+
+# ==========================================
+# SHOW CURRENT WELCOME MESSAGE
+# ==========================================
+
+async def show_welcome_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    chat_id = await get_managed_chat(
+        update,
+        context
+    )
+
+    if not chat_id:
+        return
+
+    with db() as conn:
+
+        row = conn.execute(
+            """
+            SELECT welcome
+            FROM settings
+            WHERE chat_id = ?
+            """,
+            (chat_id,)
+        ).fetchone()
+
+    welcome_text = (
+        row["welcome"] if row else ""
+    )
+
+    await update.effective_message.reply_text(
+        "👋 CURRENT WELCOME MESSAGE\n\n"
+        + (welcome_text or "No welcome message configured.")
+    )
+    # ==========================================
+# VERSION 2 - PART 8/15
+# AUTO WELCOME SYSTEM
+# ==========================================
+
+
+# ==========================================
+# FORMAT WELCOME MESSAGE
+# ==========================================
+
+def format_welcome_message(
+    welcome_text,
+    user,
+    chat
+):
+
+    first_name = user.first_name or "Friend"
+
+    username = (
+        f"@{user.username}"
+        if user.username
+        else "Not set"
+    )
+
+    return (
+        welcome_text
+        .replace("{name}", first_name)
+        .replace("{username}", username)
+        .replace("{group}", chat.title or "Group")
+        .replace("{id}", str(user.id))
+    )
 
 
 # ==========================================
 # NEW MEMBER WELCOME HANDLER
 # ==========================================
 
-async def welcome_new_member(update, context):
+async def new_member_welcome(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
     message = update.effective_message
-
     chat = update.effective_chat
 
     if not message or not chat:
@@ -2319,9 +2433,22 @@ async def welcome_new_member(update, context):
     if not new_members:
         return
 
-    track_chat_record(chat)
+    with db() as conn:
 
-    settings = get_settings(chat.id)
+        settings = conn.execute(
+            """
+            SELECT welcome,
+                   welcome_enabled,
+                   welcome_mode,
+                   last_welcome_message_id
+            FROM settings
+            WHERE chat_id = ?
+            """,
+            (chat.id,)
+        ).fetchone()
+
+    if not settings:
+        return
 
     if not settings["welcome_enabled"]:
         return
@@ -2331,55 +2458,74 @@ async def welcome_new_member(update, context):
     if not welcome_text:
         return
 
-    mode = settings["welcome_mode"]
+    for user in new_members:
 
-    for member in new_members:
-
-        if member.is_bot:
+        if user.is_bot:
             continue
 
-        if mode == "first":
+        # Check once mode
+        if settings["welcome_mode"] == "once":
 
-            if has_seen_welcome(
-                chat.id,
-                member.id
-            ):
-                continue
+            with db() as conn:
 
-            save_welcome_seen(
-                chat.id,
-                member.id
-            )
+                already_seen = conn.execute(
+                    """
+                    SELECT 1
+                    FROM welcome_seen
+                    WHERE chat_id = ?
+                    AND user_id = ?
+                    """,
+                    (
+                        chat.id,
+                        user.id
+                    )
+                ).fetchone()
 
-        name = member.full_name or "Member"
+                if already_seen:
+                    continue
 
-        username = (
-            f"@{member.username}"
-            if member.username
-            else "Not available"
-        )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO welcome_seen
+                    (chat_id, user_id)
+                    VALUES (?, ?)
+                    """,
+                    (
+                        chat.id,
+                        user.id
+                    )
+                )
 
-        text = welcome_text.replace(
-            "{name}",
-            name
-        )
-
-        text = text.replace(
-            "{username}",
-            username
-        )
-
-        text = text.replace(
-            "{group}",
-            chat.title or "Our Group"
+        # Format welcome message
+        final_text = format_welcome_message(
+            welcome_text,
+            user,
+            chat
         )
 
         try:
 
-            sent = await message.reply_text(
-                text
+            # Delete previous welcome message
+            old_message_id = settings["last_welcome_message_id"]
+
+            if old_message_id:
+
+                try:
+                    await context.bot.delete_message(
+                        chat_id=chat.id,
+                        message_id=old_message_id
+                    )
+
+                except TelegramError:
+                    pass
+
+            # Send new welcome
+            sent_message = await context.bot.send_message(
+                chat_id=chat.id,
+                text=final_text
             )
 
+            # Save latest welcome message ID
             with db() as conn:
 
                 conn.execute(
@@ -2389,37 +2535,169 @@ async def welcome_new_member(update, context):
                     WHERE chat_id = ?
                     """,
                     (
-                        sent.message_id,
+                        sent_message.message_id,
                         chat.id
                     )
                 )
 
-        except TelegramError as error:
+        except TelegramError:
 
-            logger.warning(
-                "Welcome message failed: %s",
-                error
+            logger.exception(
+                "Welcome message could not be sent."
             )
-            # ==========================================
-# VERSION 1 - PART 9/15
-# AUTO FILTER MESSAGE SYSTEM
+
+
+# ==========================================
+# RESET WELCOME ONCE DATA
+# ==========================================
+
+async def reset_welcome_seen(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    chat_id = await get_managed_chat(
+        update,
+        context
+    )
+
+    if not chat_id:
+        return
+
+    with db() as conn:
+
+        conn.execute(
+            """
+            DELETE FROM welcome_seen
+            WHERE chat_id = ?
+            """,
+            (chat_id,)
+        )
+
+    await update.effective_message.reply_text(
+        "✅ Welcome once-history has been reset."
+    )
+
+
+# ==========================================
+# DELETE LAST WELCOME MESSAGE
+# ==========================================
+
+async def delete_last_welcome(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    chat_id = await get_managed_chat(
+        update,
+        context
+    )
+
+    if not chat_id:
+        return
+
+    with db() as conn:
+
+        row = conn.execute(
+            """
+            SELECT last_welcome_message_id
+            FROM settings
+            WHERE chat_id = ?
+            """,
+            (chat_id,)
+        ).fetchone()
+
+    if not row or not row["last_welcome_message_id"]:
+
+        await update.effective_message.reply_text(
+            "❌ No previous welcome message found."
+        )
+        return
+
+    try:
+
+        await context.bot.delete_message(
+            chat_id=chat_id,
+            message_id=row["last_welcome_message_id"]
+        )
+
+        with db() as conn:
+
+            conn.execute(
+                """
+                UPDATE settings
+                SET last_welcome_message_id = NULL
+                WHERE chat_id = ?
+                """,
+                (chat_id,)
+            )
+
+        await update.effective_message.reply_text(
+            "✅ Previous welcome message deleted."
+        )
+
+    except TelegramError:
+
+        await update.effective_message.reply_text(
+            "❌ Could not delete welcome message. "
+            "Check bot admin permissions."
+        )
+        # ==========================================
+# VERSION 2 - PART 9/15
+# ANTI-SPAM SYSTEM
 # ==========================================
 
 
 # ==========================================
-# AUTO FILTER SETTINGS COMMAND
+# ANTI-SPAM CONFIGURATION
 # ==========================================
 
-async def auto_filter_command(update, context):
+SPAM_MESSAGE_LIMIT = 6
+SPAM_TIME_WINDOW = 5
+
+SPAM_MUTE_SECONDS = 60
+
+
+# ==========================================
+# ANTI-SPAM ON / OFF
+# ==========================================
+
+async def antispam_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    chat_id = await get_managed_chat(
+        update,
+        context
+    )
+
+    if not chat_id:
+        return
 
     if not context.args:
 
-        await update.effective_message.reply_text(
-            "Usage:\n"
-            "/auto on\n"
-            "/auto off"
+        with db() as conn:
+
+            row = conn.execute(
+                """
+                SELECT antispam
+                FROM settings
+                WHERE chat_id = ?
+                """,
+                (chat_id,)
+            ).fetchone()
+
+        status = (
+            "ON" if row and row["antispam"] else "OFF"
         )
 
+        await update.effective_message.reply_text(
+            f"🛡️ Anti-Spam Status: {status}\n\n"
+            "Commands:\n"
+            "/antispam on\n"
+            "/antispam off"
+        )
         return
 
     option = context.args[0].lower()
@@ -2427,17 +2705,8 @@ async def auto_filter_command(update, context):
     if option not in ("on", "off"):
 
         await update.effective_message.reply_text(
-            "Use /auto on or /auto off"
+            "❌ Use /antispam on or /antispam off"
         )
-
-        return
-
-    chat_id = await get_managed_group(
-        update,
-        context
-    )
-
-    if not chat_id:
         return
 
     enabled = 1 if option == "on" else 0
@@ -2446,274 +2715,11 @@ async def auto_filter_command(update, context):
 
         conn.execute(
             """
-            UPDATE settings
-            SET auto_filter = ?
-            WHERE chat_id = ?
+            INSERT OR IGNORE INTO settings (chat_id)
+            VALUES (?)
             """,
-            (
-                enabled,
-                chat_id
-            )
+            (chat_id,)
         )
-
-    status = "enabled 🟢" if enabled else "disabled 🔴"
-
-    await update.effective_message.reply_text(
-        f"✅ Auto filter {status}."
-    )
-
-
-# ==========================================
-# GET MESSAGE FILTER TYPE
-# ==========================================
-
-def get_message_media_type(message):
-
-    if message.photo:
-        return "photo"
-
-    if message.video:
-        return "video"
-
-    if message.animation:
-        return "animation"
-
-    if message.sticker:
-        return "sticker"
-
-    if message.voice:
-        return "voice"
-
-    if message.audio:
-        return "audio"
-
-    if message.document:
-
-        file_name = (
-            message.document.file_name or ""
-        ).lower()
-
-        if file_name.endswith(".apk"):
-            return "apk"
-
-        if file_name.endswith(".pdf"):
-            return "pdf"
-
-        return "document"
-
-    return None
-
-
-# ==========================================
-# AUTO FILTER MESSAGE HANDLER
-# ==========================================
-
-async def auto_filter_message(update, context):
-
-    message = update.effective_message
-
-    chat = update.effective_chat
-
-    if not message or not chat:
-        return
-
-    if chat.type not in (
-        ChatType.GROUP,
-        ChatType.SUPERGROUP
-    ):
-        return
-
-    if message.from_user and message.from_user.is_bot:
-        return
-
-    if message.new_chat_members:
-        return
-
-    track_chat_record(chat)
-
-    settings = get_settings(chat.id)
-
-    if not settings["auto_filter"]:
-        return
-
-    text = (
-        message.text
-        or message.caption
-        or ""
-    ).strip().lower()
-
-    # ======================================
-    # CHECK TEXT FILTER
-    # ======================================
-
-    if text:
-
-        with db() as conn:
-
-            rows = conn.execute(
-                """
-                SELECT keyword, reply
-                FROM filters
-                WHERE chat_id = ?
-                """,
-                (chat.id,)
-            ).fetchall()
-
-        for row in rows:
-
-            keyword = row["keyword"].lower()
-
-            if keyword and keyword in text:
-
-                try:
-
-                    await message.reply_text(
-                        row["reply"]
-                    )
-
-                except TelegramError as error:
-
-                    logger.warning(
-                        "Text filter error: %s",
-                        error
-                    )
-
-                return
-
-        # ==================================
-        # CHECK BUTTON FILTER
-        # ==================================
-
-        with db() as conn:
-
-            button_rows = conn.execute(
-                """
-                SELECT keyword, reply,
-                       button_text, button_url
-                FROM button_filters
-                WHERE chat_id = ?
-                """,
-                (chat.id,)
-            ).fetchall()
-
-        for row in button_rows:
-
-            keyword = row["keyword"]
-
-            if keyword.startswith("mic:"):
-                continue
-
-            if keyword and keyword.lower() in text:
-
-                keyboard = InlineKeyboardMarkup([
-                    [
-                        InlineKeyboardButton(
-                            row["button_text"],
-                            url=row["button_url"]
-                        )
-                    ]
-                ])
-
-                try:
-
-                    await message.reply_text(
-                        row["reply"],
-                        reply_markup=keyboard
-                    )
-
-                except TelegramError as error:
-
-                    logger.warning(
-                        "Button filter error: %s",
-                        error
-                    )
-
-                return
-
-    # ======================================
-    # CHECK MEDIA FILTER
-    # ======================================
-
-    media_type = get_message_media_type(
-        message
-    )
-
-    if media_type:
-
-        with db() as conn:
-
-            row = conn.execute(
-                """
-                SELECT reply
-                FROM media_filters
-                WHERE chat_id = ?
-                AND media_type = ?
-                """,
-                (
-                    chat.id,
-                    media_type
-                )
-            ).fetchone()
-
-        if row:
-
-            try:
-
-                await message.reply_text(
-                    row["reply"]
-                )
-
-            except TelegramError as error:
-
-                logger.warning(
-                    "Media filter error: %s",
-                    error
-                )
-
-            return
-            # ==========================================
-# VERSION 1 - PART 10/15
-# ANTI-SPAM PROTECTION SYSTEM
-# ==========================================
-
-
-# ==========================================
-# ANTISPAM SETTINGS COMMAND
-# ==========================================
-
-async def antispam_command(update, context):
-
-    if not context.args:
-
-        await update.effective_message.reply_text(
-            "Usage:\n"
-            "/antispam on\n"
-            "/antispam off"
-        )
-
-        return
-
-    option = context.args[0].lower()
-
-    if option not in ("on", "off"):
-
-        await update.effective_message.reply_text(
-            "Use /antispam on or /antispam off"
-        )
-
-        return
-
-    chat_id = await get_managed_group(
-        update,
-        context
-    )
-
-    if not chat_id:
-        return
-
-    enabled = 1 if option == "on" else 0
-
-    with db() as conn:
 
         conn.execute(
             """
@@ -2727,23 +2733,22 @@ async def antispam_command(update, context):
             )
         )
 
-    status = "enabled 🟢" if enabled else "disabled 🔴"
-
     await update.effective_message.reply_text(
-        f"🛡 Anti-Spam {status}."
+        f"✅ Anti-Spam turned {option.upper()}."
     )
 
 
 # ==========================================
-# ANTISPAM MESSAGE HANDLER
+# ANTI-SPAM MESSAGE HANDLER
 # ==========================================
 
-async def antispam_message(update, context):
+async def antispam_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
     message = update.effective_message
-
     chat = update.effective_chat
-
     user = update.effective_user
 
     if not message or not chat or not user:
@@ -2758,116 +2763,385 @@ async def antispam_message(update, context):
     if user.is_bot:
         return
 
-    # Ignore group administrators
-
-    if await is_admin(
-        chat.id,
-        user.id,
-        context
-    ):
+    # Ignore commands
+    if message.text and message.text.startswith("/"):
         return
 
-    settings = get_settings(chat.id)
+    # Do not punish administrators
+    try:
 
-    if not settings["antispam"]:
+        member = await context.bot.get_chat_member(
+            chat.id,
+            user.id
+        )
+
+        if member.status in ("administrator", "creator"):
+            return
+
+    except TelegramError:
+
+        logger.warning(
+            "Could not check member status for anti-spam."
+        )
         return
 
-    # ======================================
-    # TRACK USER MESSAGE TIMES
-    # ======================================
+    # Check Anti-Spam setting
+    with db() as conn:
 
+        row = conn.execute(
+            """
+            SELECT antispam
+            FROM settings
+            WHERE chat_id = ?
+            """,
+            (chat.id,)
+        ).fetchone()
+
+    if not row or not row["antispam"]:
+        return
+
+    # Track user messages
     now = monotonic()
 
-    key = (chat.id, user.id)
+    tracker_key = (
+        chat.id,
+        user.id
+    )
 
-    history = spam_tracker[key]
+    timestamps = spam_tracker[tracker_key]
 
-    history.append(now)
+    # Remove old timestamps
+    while timestamps and (
+        now - timestamps[0] > SPAM_TIME_WINDOW
+    ):
 
-    # Keep only recent 10 seconds
+        timestamps.popleft()
 
-    while history and now - history[0] > 10:
+    timestamps.append(now)
 
-        history.popleft()
-
-    # ======================================
-    # SPAM DETECTION
-    # ======================================
-
-    if len(history) < 6:
+    # Check spam limit
+    if len(timestamps) <= SPAM_MESSAGE_LIMIT:
         return
 
-    # ======================================
-    # DELETE SPAM MESSAGE
-    # ======================================
+    # Clear tracker after spam detection
+    timestamps.clear()
 
+    # Delete spam message
     try:
 
         await message.delete()
 
-    except TelegramError as error:
+    except TelegramError:
 
         logger.warning(
-            "Spam message deletion failed: %s",
-            error
+            "Could not delete spam message."
         )
 
-        return
-
-    # Prevent repeated warnings
-
-    history.clear()
-
+    # Try temporary restriction
     try:
 
-        warning = await context.bot.send_message(
+        from telegram import ChatPermissions
+
+        await context.bot.restrict_chat_member(
+            chat_id=chat.id,
+            user_id=user.id,
+            permissions=ChatPermissions(
+                can_send_messages=False
+            ),
+            until_date=int(
+                __import__("time").time()
+                + SPAM_MUTE_SECONDS
+            )
+        )
+
+        await context.bot.send_message(
             chat_id=chat.id,
             text=(
-                f"⚠️ {user.mention_html()} "
-                "Please avoid sending messages too quickly."
-            ),
-            parse_mode="HTML"
-        )
-
-        # Remove warning after 5 seconds
-
-        context.job_queue.run_once(
-            delete_spam_warning,
-            when=5,
-            data={
-                "chat_id": chat.id,
-                "message_id": warning.message_id
-            }
-        )
-
-    except TelegramError as error:
-
-        logger.warning(
-            "Spam warning failed: %s",
-            error
-        )
-
-
-# ==========================================
-# DELETE TEMPORARY SPAM WARNING
-# ==========================================
-
-async def delete_spam_warning(context):
-
-    data = context.job.data
-
-    try:
-
-        await context.bot.delete_message(
-            chat_id=data["chat_id"],
-            message_id=data["message_id"]
+                "🛡️ Anti-Spam Protection\n\n"
+                f"User: {user.first_name}\n"
+                "Reason: Too many messages.\n"
+                "Action: Temporarily restricted."
+            )
         )
 
     except TelegramError:
 
-        pass
-        # ==========================================
-# VERSION 1 - PART 11/15
+        logger.exception(
+            "Could not restrict spam user."
+        )
+
+        try:
+
+            await context.bot.send_message(
+                chat_id=chat.id,
+                text=(
+                    "⚠️ Spam detected!\n"
+                    f"User: {user.first_name}\n"
+                    "Spam message deleted."
+                )
+            )
+
+        except TelegramError:
+            pass
+            # ==========================================
+# VERSION 2 - PART 10/15
+# ADVANCED AUTO FILTER INTEGRATION
+# ==========================================
+
+
+# ==========================================
+# TARGET GROUP AUTO FILTER SETUP
+# ==========================================
+
+async def setup_target_group_filter(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    if not is_owner(update):
+        await update.effective_message.reply_text(
+            "❌ Owner only command."
+        )
+        return
+
+    with db() as conn:
+
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO settings (chat_id)
+            VALUES (?)
+            """,
+            (TARGET_GROUP_ID,)
+        )
+
+        conn.execute(
+            """
+            UPDATE settings
+            SET auto_filter = 1
+            WHERE chat_id = ?
+            """,
+            (TARGET_GROUP_ID,)
+        )
+
+    await update.effective_message.reply_text(
+        "✅ Target group Auto Filter enabled.\n\n"
+        f"Group ID: {TARGET_GROUP_ID}"
+    )
+
+
+# ==========================================
+# TARGET GROUP FILTER STATUS
+# ==========================================
+
+async def target_group_filter_status(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    if not is_owner(update):
+        await update.effective_message.reply_text(
+            "❌ Owner only command."
+        )
+        return
+
+    with db() as conn:
+
+        settings = conn.execute(
+            """
+            SELECT auto_filter
+            FROM settings
+            WHERE chat_id = ?
+            """,
+            (TARGET_GROUP_ID,)
+        ).fetchone()
+
+        text_count = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM filters
+            WHERE chat_id = ?
+            """,
+            (TARGET_GROUP_ID,)
+        ).fetchone()[0]
+
+        button_count = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM button_filters
+            WHERE chat_id = ?
+            """,
+            (TARGET_GROUP_ID,)
+        ).fetchone()[0]
+
+        media_count = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM media_filters
+            WHERE chat_id = ?
+            """,
+            (TARGET_GROUP_ID,)
+        ).fetchone()[0]
+
+    enabled = (
+        settings["auto_filter"]
+        if settings else 0
+    )
+
+    await update.effective_message.reply_text(
+        "📊 TARGET GROUP FILTER STATUS\n\n"
+        f"Group ID: {TARGET_GROUP_ID}\n"
+        f"Auto Filter: {'ON' if enabled else 'OFF'}\n\n"
+        f"Text Filters: {text_count}\n"
+        f"Button Filters: {button_count}\n"
+        f"Media Filters: {media_count}"
+    )
+
+
+# ==========================================
+# ADVANCED AUTO FILTER MESSAGE HANDLER
+# ==========================================
+
+async def advanced_auto_filter_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    message = update.effective_message
+    chat = update.effective_chat
+
+    if not message or not chat:
+        return
+
+    if chat.type not in (
+        ChatType.GROUP,
+        ChatType.SUPERGROUP,
+        ChatType.CHANNEL
+    ):
+        return
+
+    if message.from_user and message.from_user.is_bot:
+        return
+
+    # Check Auto Filter setting
+    with db() as conn:
+
+        settings = conn.execute(
+            """
+            SELECT auto_filter
+            FROM settings
+            WHERE chat_id = ?
+            """,
+            (chat.id,)
+        ).fetchone()
+
+        if not settings or not settings["auto_filter"]:
+            return
+
+        text_rows = conn.execute(
+            """
+            SELECT keyword, reply
+            FROM filters
+            WHERE chat_id = ?
+            """,
+            (chat.id,)
+        ).fetchall()
+
+        button_rows = conn.execute(
+            """
+            SELECT keyword, reply, button_text, button_url
+            FROM button_filters
+            WHERE chat_id = ?
+            """,
+            (chat.id,)
+        ).fetchall()
+
+        media_type = detect_media_type(message)
+
+        media_row = None
+
+        if media_type:
+
+            media_row = conn.execute(
+                """
+                SELECT reply
+                FROM media_filters
+                WHERE chat_id = ?
+                AND media_type = ?
+                """,
+                (
+                    chat.id,
+                    media_type
+                )
+            ).fetchone()
+
+    # Media filter
+    if media_row:
+
+        try:
+            await message.reply_text(
+                media_row["reply"]
+            )
+        except TelegramError:
+            logger.exception("Media auto filter failed.")
+
+        return
+
+    # Text and caption
+    message_text = (
+        message.text or message.caption or ""
+    ).lower()
+
+    if not message_text:
+        return
+
+    # Button filter first
+    for row in button_rows:
+
+        if row["keyword"].lower() in message_text:
+
+            keyboard = InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton(
+                        row["button_text"],
+                        url=row["button_url"]
+                    )
+                ]
+            ])
+
+            try:
+                await message.reply_text(
+                    row["reply"],
+                    reply_markup=keyboard
+                )
+            except TelegramError:
+                logger.exception("Button auto filter failed.")
+
+            return
+
+    # Normal text filter
+    for row in text_rows:
+
+        if row["keyword"].lower() in message_text:
+
+            try:
+                await message.reply_text(
+                    row["reply"]
+                )
+            except TelegramError:
+                logger.exception("Text auto filter failed.")
+
+            return
+
+
+# ==========================================
+# TARGET GROUP ID CHECK
+# ==========================================
+
+def is_target_group(chat_id):
+
+    return chat_id == TARGET_GROUP_ID
+    # ==========================================
+# VERSION 2 - PART 11/15
 # CUSTOM START MESSAGE & BUTTONS
 # ==========================================
 
@@ -2888,60 +3162,87 @@ def get_start_message():
             """
         ).fetchone()
 
-    if row:
+    if row and row["value"]:
         return row["value"]
 
     return (
-        "👋 Welcome {name}!\n\n"
-        "Welcome to Teach Guru Filter Bot.\n"
-        "Use the buttons below to continue."
+        "👋 Hello {name}!\n\n"
+        "Welcome to Teach Guru Filter Bot.\n\n"
+        "Use the buttons below to manage your groups and channels."
     )
 
 
 # ==========================================
-# SAVE START MESSAGE
+# SET START MESSAGE
 # ==========================================
 
-async def set_start_message(update, context):
+async def set_start_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
     if not is_owner(update):
 
         await update.effective_message.reply_text(
             "❌ Owner only command."
         )
-
         return
 
-    message = " ".join(
-        context.args
-    ).strip()
+    message = update.effective_message
+    start_text = message.text.partition(" ")[2].strip()
 
-    if not message:
+    if not start_text:
 
-        await update.effective_message.reply_text(
-            "Usage:\n/setstart Your welcome message\n\n"
-            "Variables:\n"
-            "{name} - User name\n"
-            "{username} - Username"
+        await message.reply_text(
+            "❌ Start message missing!\n\n"
+            "Example:\n"
+            "/setstart Hello {name}! Welcome to my bot."
         )
-
         return
 
     with db() as conn:
 
         conn.execute(
             """
-            INSERT INTO bot_config (key, value)
+            INSERT OR REPLACE INTO bot_config
+            (key, value)
             VALUES ('start_message', ?)
-
-            ON CONFLICT(key)
-            DO UPDATE SET value = excluded.value
             """,
-            (message,)
+            (start_text,)
+        )
+
+    await message.reply_text(
+        "✅ Start message updated successfully."
+    )
+
+
+# ==========================================
+# RESET START MESSAGE
+# ==========================================
+
+async def reset_start_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    if not is_owner(update):
+
+        await update.effective_message.reply_text(
+            "❌ Owner only command."
+        )
+        return
+
+    with db() as conn:
+
+        conn.execute(
+            """
+            DELETE FROM bot_config
+            WHERE key = 'start_message'
+            """
         )
 
     await update.effective_message.reply_text(
-        "✅ Start message updated successfully!"
+        "✅ Default Start Message restored."
     )
 
 
@@ -2949,52 +3250,46 @@ async def set_start_message(update, context):
 # ADD START BUTTON
 # ==========================================
 
-async def add_start_button(update, context):
+async def add_start_button(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
     if not is_owner(update):
 
         await update.effective_message.reply_text(
             "❌ Owner only command."
         )
-
         return
 
-    raw = " ".join(context.args)
+    raw = update.effective_message.text.partition(" ")[2].strip()
 
-    parts = [
+    if "|" not in raw:
+
+        await update.effective_message.reply_text(
+            "❌ Wrong Format!\n\n"
+            "Use:\n"
+            "/addstartbutton Button Name | https://example.com"
+        )
+        return
+
+    button_text, button_url = [
         item.strip()
         for item in raw.split("|", 1)
     ]
 
-    if len(parts) != 2:
-
-        await update.effective_message.reply_text(
-            "Usage:\n"
-            "/addstartbutton Button Name | https://example.com"
-        )
-
-        return
-
-    button_text, button_url = parts
-
     if not button_text or not button_url:
 
         await update.effective_message.reply_text(
-            "Both fields are required."
+            "❌ Button name and URL are required."
         )
-
         return
 
-    if not re.match(
-        r"^https?://",
-        button_url,
-        re.IGNORECASE
-    ):
+    if not button_url.startswith(("https://", "http://")):
 
         await update.effective_message.reply_text(
-            "❌ Invalid URL."
+            "❌ Invalid URL. Use HTTP or HTTPS."
         )
-
         return
 
     with db() as conn:
@@ -3002,18 +3297,14 @@ async def add_start_button(update, context):
         position = conn.execute(
             """
             SELECT COALESCE(MAX(position), 0) + 1
-            AS next_position
             FROM start_buttons
             """
-        ).fetchone()["next_position"]
+        ).fetchone()[0]
 
         conn.execute(
             """
-            INSERT INTO start_buttons (
-                button_text,
-                button_url,
-                position
-            )
+            INSERT INTO start_buttons
+            (button_text, button_url, position)
             VALUES (?, ?, ?)
             """,
             (
@@ -3024,7 +3315,9 @@ async def add_start_button(update, context):
         )
 
     await update.effective_message.reply_text(
-        "✅ Start button added successfully!"
+        "✅ Start button added!\n\n"
+        f"Name: {button_text}\n"
+        f"Position: {position}"
     )
 
 
@@ -3032,34 +3325,32 @@ async def add_start_button(update, context):
 # DELETE START BUTTON
 # ==========================================
 
-async def delete_start_button(update, context):
+async def delete_start_button(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
     if not is_owner(update):
 
         await update.effective_message.reply_text(
             "❌ Owner only command."
         )
-
         return
 
     if not context.args:
 
         await update.effective_message.reply_text(
-            "Usage: /delstartbutton button_id"
+            "Use:\n/delstartbutton button_id"
         )
-
         return
 
     try:
-
         button_id = int(context.args[0])
-
     except ValueError:
 
         await update.effective_message.reply_text(
-            "Button ID must be a number."
+            "❌ Button ID must be a number."
         )
-
         return
 
     with db() as conn:
@@ -3075,13 +3366,13 @@ async def delete_start_button(update, context):
     if cursor.rowcount:
 
         await update.effective_message.reply_text(
-            "🗑 Start button deleted."
+            "✅ Start button deleted."
         )
 
     else:
 
         await update.effective_message.reply_text(
-            "❌ Button not found."
+            "❌ Button ID not found."
         )
 
 
@@ -3089,14 +3380,16 @@ async def delete_start_button(update, context):
 # LIST START BUTTONS
 # ==========================================
 
-async def list_start_buttons(update, context):
+async def list_start_buttons(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
     if not is_owner(update):
 
         await update.effective_message.reply_text(
             "❌ Owner only command."
         )
-
         return
 
     with db() as conn:
@@ -3105,16 +3398,15 @@ async def list_start_buttons(update, context):
             """
             SELECT id, button_text, button_url, position
             FROM start_buttons
-            ORDER BY position, id
+            ORDER BY position ASC, id ASC
             """
         ).fetchall()
 
     if not rows:
 
         await update.effective_message.reply_text(
-            "No start buttons found."
+            "📂 No Start Buttons found."
         )
-
         return
 
     text = "🔘 START BUTTON LIST\n\n"
@@ -3123,36 +3415,35 @@ async def list_start_buttons(update, context):
 
         text += (
             f"ID: {row['id']}\n"
-            f"Position: {row['position']}\n"
             f"Name: {row['button_text']}\n"
+            f"Position: {row['position']}\n"
             f"URL: {row['button_url']}\n\n"
         )
 
-    await update.effective_message.reply_text(
-        text[:4000]
-    )
+    await update.effective_message.reply_text(text)
 
 
 # ==========================================
 # MOVE START BUTTON
 # ==========================================
 
-async def move_start_button(update, context):
+async def move_start_button(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
     if not is_owner(update):
 
         await update.effective_message.reply_text(
             "❌ Owner only command."
         )
-
         return
 
     if len(context.args) != 2:
 
         await update.effective_message.reply_text(
-            "Usage:\n/movestartbutton button_id position"
+            "Use:\n/movestartbutton button_id position"
         )
-
         return
 
     try:
@@ -3163,17 +3454,15 @@ async def move_start_button(update, context):
     except ValueError:
 
         await update.effective_message.reply_text(
-            "Button ID and position must be numbers."
+            "❌ Both values must be numbers."
         )
-
         return
 
     if position < 1:
 
         await update.effective_message.reply_text(
-            "Position must be 1 or greater."
+            "❌ Position must be 1 or greater."
         )
-
         return
 
     with db() as conn:
@@ -3193,18 +3482,18 @@ async def move_start_button(update, context):
     if cursor.rowcount:
 
         await update.effective_message.reply_text(
-            "✅ Button position updated."
+            "✅ Start button position updated."
         )
 
     else:
 
         await update.effective_message.reply_text(
-            "❌ Button not found."
+            "❌ Button ID not found."
         )
 
 
 # ==========================================
-# BUILD START KEYBOARD
+# BUILD START BUTTON KEYBOARD
 # ==========================================
 
 def build_start_keyboard():
@@ -3215,292 +3504,521 @@ def build_start_keyboard():
             """
             SELECT button_text, button_url
             FROM start_buttons
-            ORDER BY position, id
+            ORDER BY position ASC, id ASC
             """
         ).fetchall()
 
-    keyboard = []
+    buttons = []
 
     for row in rows:
 
-        keyboard.append([
+        buttons.append([
             InlineKeyboardButton(
                 row["button_text"],
                 url=row["button_url"]
             )
         ])
 
-    keyboard.append([
-        InlineKeyboardButton(
-            "⚙️ Open Dashboard",
-            callback_data="dashboard:home"
-        )
-    ])
-
-    return InlineKeyboardMarkup(keyboard)
+    return InlineKeyboardMarkup(buttons) if buttons else None
 
 
 # ==========================================
 # START COMMAND
 # ==========================================
 
-async def start_command(update, context):
+async def start_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
     user = update.effective_user
+    message = update.effective_message
 
-    if not user:
+    if not user or not message:
         return
 
-    template = get_start_message()
+    start_text = get_start_message()
 
-    username = (
-        f"@{user.username}"
-        if user.username
-        else "Not available"
+    final_text = (
+        start_text
+        .replace("{name}", user.first_name or "Friend")
+        .replace("{username}", f"@{user.username}" if user.username else "Not set")
+        .replace("{id}", str(user.id))
     )
 
-    message = template.replace(
-        "{name}",
-        user.full_name or "User"
-    )
+    keyboard = main_dashboard_keyboard()
 
-    message = message.replace(
-        "{username}",
-        username
-    )
+    custom_keyboard = build_start_keyboard()
 
-    await update.effective_message.reply_text(
-        message,
-        reply_markup=build_start_keyboard()
+    if custom_keyboard:
+
+        keyboard_rows = list(keyboard.inline_keyboard)
+        keyboard_rows.extend(custom_keyboard.inline_keyboard)
+
+        keyboard = InlineKeyboardMarkup(keyboard_rows)
+
+    await message.reply_text(
+        final_text,
+        reply_markup=keyboard
     )
     # ==========================================
-# VERSION 1 - PART 12/15
-# STATISTICS & GROUP SETTINGS
+# VERSION 2 - PART 12/15
+# SETTINGS & DASHBOARD CALLBACKS
 # ==========================================
 
 
 # ==========================================
-# GROUP SETTINGS COMMAND
+# CHAT SETTINGS KEYBOARD
 # ==========================================
 
-async def settings_command(update, context):
+def settings_keyboard(chat_id):
 
-    chat_id = await get_managed_group(
-        update,
-        context
-    )
+    return InlineKeyboardMarkup([
 
-    if not chat_id:
-        return
+        [
+            InlineKeyboardButton(
+                "Auto Filter ON",
+                callback_data=f"setting:auto:on:{chat_id}"
+            ),
+            InlineKeyboardButton(
+                "Auto Filter OFF",
+                callback_data=f"setting:auto:off:{chat_id}"
+            )
+        ],
 
-    settings = get_settings(chat_id)
+        [
+            InlineKeyboardButton(
+                "Anti-Spam ON",
+                callback_data=f"setting:spam:on:{chat_id}"
+            ),
+            InlineKeyboardButton(
+                "Anti-Spam OFF",
+                callback_data=f"setting:spam:off:{chat_id}"
+            )
+        ],
 
-    auto_status = (
-        "ON 🟢"
-        if settings["auto_filter"]
-        else "OFF 🔴"
-    )
+        [
+            InlineKeyboardButton(
+                "Welcome ON",
+                callback_data=f"setting:welcome:on:{chat_id}"
+            ),
+            InlineKeyboardButton(
+                "Welcome OFF",
+                callback_data=f"setting:welcome:off:{chat_id}"
+            )
+        ],
 
-    spam_status = (
-        "ON 🟢"
-        if settings["antispam"]
-        else "OFF 🔴"
-    )
+        [
+            InlineKeyboardButton(
+                "Refresh Settings",
+                callback_data=f"setting:refresh:{chat_id}"
+            )
+        ],
 
-    welcome_status = (
-        "ON 🟢"
-        if settings["welcome_enabled"]
-        else "OFF 🔴"
-    )
+        [
+            InlineKeyboardButton(
+                "⬅ Main Menu",
+                callback_data="menu:home"
+            )
+        ]
+
+    ])
+
+
+# ==========================================
+# SHOW CHAT SETTINGS
+# ==========================================
+
+async def show_chat_settings(
+    query,
+    chat_id
+):
 
     with db() as conn:
 
-        text_count = conn.execute(
-            "SELECT COUNT(*) FROM filters WHERE chat_id = ?",
-            (chat_id,)
-        ).fetchone()[0]
-
-        button_count = conn.execute(
-            "SELECT COUNT(*) FROM button_filters WHERE chat_id = ?",
-            (chat_id,)
-        ).fetchone()[0]
-
-        media_count = conn.execute(
-            "SELECT COUNT(*) FROM media_filters WHERE chat_id = ?",
-            (chat_id,)
-        ).fetchone()[0]
-
-        group = conn.execute(
-            "SELECT title FROM chats WHERE chat_id = ?",
+        row = conn.execute(
+            """
+            SELECT auto_filter, antispam, welcome_enabled
+            FROM settings
+            WHERE chat_id = ?
+            """,
             (chat_id,)
         ).fetchone()
 
-    group_name = (
-        group["title"]
-        if group else "Unknown Group"
+    if not row:
+
+        with db() as conn:
+
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO settings (chat_id)
+                VALUES (?)
+                """,
+                (chat_id,)
+            )
+
+        with db() as conn:
+
+            row = conn.execute(
+                """
+                SELECT auto_filter, antispam, welcome_enabled
+                FROM settings
+                WHERE chat_id = ?
+                """,
+                (chat_id,)
+            ).fetchone()
+
+    text = (
+        "⚙️ CHAT SETTINGS\n\n"
+        f"Auto Filter: {'ON' if row['auto_filter'] else 'OFF'}\n"
+        f"Anti-Spam: {'ON' if row['antispam'] else 'OFF'}\n"
+        f"Welcome: {'ON' if row['welcome_enabled'] else 'OFF'}"
     )
 
-    await update.effective_message.reply_text(
-        "⚙️ GROUP SETTINGS\n\n"
-        f"Group: {group_name}\n\n"
-        f"Auto Filter: {auto_status}\n"
-        f"Anti-Spam: {spam_status}\n"
-        f"Welcome: {welcome_status}\n"
-        f"Welcome Mode: {settings['welcome_mode']}\n\n"
-        "📊 FILTER SUMMARY\n"
-        f"Text Filters: {text_count}\n"
-        f"Button/Mic Filters: {button_count}\n"
-        f"Media Filters: {media_count}"
+    await query.edit_message_text(
+        text,
+        reply_markup=settings_keyboard(chat_id)
     )
 
 
 # ==========================================
-# GET BOT STATISTICS
+# SETTINGS CALLBACK
 # ==========================================
 
-def get_bot_statistics():
+async def settings_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    query = update.callback_query
+
+    await query.answer()
+
+    parts = query.data.split(":")
+
+    if len(parts) < 3:
+        return
+
+    action = parts[1]
+
+    if action == "refresh":
+
+        chat_id = int(parts[2])
+
+    else:
+
+        if len(parts) != 4:
+            return
+
+        option = parts[2]
+        status = parts[3]
+        chat_id = int(status)
+
+        if option not in ("on", "off"):
+            return
+
+    user_id = query.from_user.id
+
+    selected = get_selected_chat(user_id)
+
+    if not selected or selected["chat_id"] != chat_id:
+
+        await query.answer(
+            "❌ Select this chat first.",
+            show_alert=True
+        )
+        return
+
+    if not await is_admin(chat_id, user_id, context):
+        await query.edit_message_text(
+            "❌ You are not an administrator of this chat."
+        )
+        return
+
+    if not await is_bot_admin(chat_id, context):
+        await query.edit_message_text(
+            "❌ Bot must be an administrator first."
+        )
+        return
+
+    if action == "auto":
+
+        column = "auto_filter"
+
+    elif action == "spam":
+
+        column = "antispam"
+
+    elif action == "welcome":
+
+        column = "welcome_enabled"
+
+    elif action == "refresh":
+
+        await show_chat_settings(
+            query,
+            chat_id
+        )
+        return
+
+    else:
+        return
+
+    value = 1 if option == "on" else 0
 
     with db() as conn:
 
-        groups = conn.execute(
-            "SELECT COUNT(*) FROM chats"
-        ).fetchone()[0]
-
-        text_filters = conn.execute(
-            "SELECT COUNT(*) FROM filters"
-        ).fetchone()[0]
-
-        button_filters = conn.execute(
-            "SELECT COUNT(*) FROM button_filters"
-        ).fetchone()[0]
-
-        media_filters = conn.execute(
-            "SELECT COUNT(*) FROM media_filters"
-        ).fetchone()[0]
-
-        welcome_groups = conn.execute(
+        conn.execute(
             """
-            SELECT COUNT(*)
-            FROM settings
-            WHERE welcome_enabled = 1
-            """
-        ).fetchone()[0]
-
-        antispam_groups = conn.execute(
-            """
-            SELECT COUNT(*)
-            FROM settings
-            WHERE antispam = 1
-            """
-        ).fetchone()[0]
-
-        total_start_buttons = conn.execute(
-            "SELECT COUNT(*) FROM start_buttons"
-        ).fetchone()[0]
-
-    return {
-        "groups": groups,
-        "text_filters": text_filters,
-        "button_filters": button_filters,
-        "media_filters": media_filters,
-        "welcome_groups": welcome_groups,
-        "antispam_groups": antispam_groups,
-        "start_buttons": total_start_buttons
-    }
-
-
-# ==========================================
-# OWNER STATS COMMAND
-# ==========================================
-
-async def stats_command(update, context):
-
-    if not is_owner(update):
-
-        await update.effective_message.reply_text(
-            "❌ This command is available only to the bot owner."
+            INSERT OR IGNORE INTO settings (chat_id)
+            VALUES (?)
+            """,
+            (chat_id,)
         )
 
+        conn.execute(
+            f"""
+            UPDATE settings
+            SET {column} = ?
+            WHERE chat_id = ?
+            """,
+            (
+                value,
+                chat_id
+            )
+        )
+
+    await show_chat_settings(
+        query,
+        chat_id
+    )
+
+
+# ==========================================
+# FEATURE CALLBACK
+# ==========================================
+
+async def feature_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    query = update.callback_query
+
+    await query.answer()
+
+    parts = query.data.split(":")
+
+    if len(parts) != 2:
         return
 
-    stats = get_bot_statistics()
+    feature = parts[1]
 
-    total_filters = (
-        stats["text_filters"]
-        + stats["button_filters"]
-        + stats["media_filters"]
-    )
+    user_id = query.from_user.id
 
-    await update.effective_message.reply_text(
-        "📊 TEACH GURU BOT STATISTICS\n\n"
-        f"👥 Registered Groups: {stats['groups']}\n\n"
-        f"📝 Text Filters: {stats['text_filters']}\n"
-        f"🔘 Button/Mic Filters: {stats['button_filters']}\n"
-        f"🖼 Media Filters: {stats['media_filters']}\n"
-        f"📦 Total Filters: {total_filters}\n\n"
-        f"👋 Welcome Enabled Groups: {stats['welcome_groups']}\n"
-        f"🛡 Anti-Spam Enabled Groups: {stats['antispam_groups']}\n\n"
-        f"🔗 Start Buttons: {stats['start_buttons']}"
-    )
+    selected = get_selected_chat(user_id)
 
+    if not selected:
 
-# ==========================================
-# BOT STATS COMMAND
-# ==========================================
+        await query.edit_message_text(
+            "❌ Please select a Group or Channel first."
+        )
+        return
 
-async def botstats_command(update, context):
+    chat_id = selected["chat_id"]
+    chat_type = selected["chat_type"]
 
-    stats = get_bot_statistics()
+    if not await is_admin(chat_id, user_id, context):
 
-    total_filters = (
-        stats["text_filters"]
-        + stats["button_filters"]
-        + stats["media_filters"]
-    )
+        await query.edit_message_text(
+            "❌ You are not an administrator of this chat."
+        )
+        return
 
-    await update.effective_message.reply_text(
-        "🤖 TEACH GURU FILTER BOT\n\n"
-        "📊 BOT OVERVIEW\n\n"
-        f"👥 Groups: {stats['groups']}\n"
-        f"📦 Total Filters: {total_filters}\n"
-        f"👋 Welcome Enabled: {stats['welcome_groups']}\n"
-        f"🛡 Anti-Spam Enabled: {stats['antispam_groups']}"
+    if not await is_bot_admin(chat_id, context):
+
+        await query.edit_message_text(
+            "❌ Bot must be an administrator first."
+        )
+        return
+
+    if feature == "text":
+
+        title = "📝 TEXT FILTERS"
+
+        description = (
+            "Add Text Filter:\n"
+            "/add keyword reply\n\n"
+            "Delete Text Filter:\n"
+            "/del keyword\n\n"
+            "List Text Filters:\n"
+            "/filters"
+        )
+
+    elif feature == "button":
+
+        title = "🔘 BUTTON FILTERS"
+
+        description = (
+            "Add Button Filter:\n"
+            "/addbutton keyword | reply | button text | URL\n\n"
+            "Edit Button Filter:\n"
+            "/editbutton keyword | reply | button text | URL\n\n"
+            "Delete Button Filter:\n"
+            "/delbutton keyword\n\n"
+            "List Button Filters:\n"
+            "/listbutton"
+        )
+
+    elif feature == "media":
+
+        title = "📁 MEDIA FILTERS"
+
+        description = (
+            "Add Media Filter:\n"
+            "/addmedia type | reply\n\n"
+            "Delete Media Filter:\n"
+            "/delmedia type\n\n"
+            "List Media Filters:\n"
+            "/medialist\n\n"
+            "Types: photo, video, apk, pdf, document"
+        )
+
+    elif feature == "settings":
+
+        await show_chat_settings(
+            query,
+            chat_id
+        )
+        return
+
+    elif feature == "welcome":
+
+        title = "👋 WELCOME SETTINGS"
+
+        description = (
+            "Set Welcome:\n"
+            "/setwelcome Welcome {name}!\n\n"
+            "Welcome ON:\n"
+            "/welcome on\n\n"
+            "Welcome OFF:\n"
+            "/welcome off\n\n"
+            "Welcome Mode:\n"
+            "/welcomemode always\n"
+            "/welcomemode once\n\n"
+            "Delete Welcome:\n"
+            "/delwelcome"
+        )
+
+    elif feature == "antispam":
+
+        title = "🛡️ ANTI-SPAM SETTINGS"
+
+        description = (
+            "Enable:\n"
+            "/antispam on\n\n"
+            "Disable:\n"
+            "/antispam off\n\n"
+            "Check Status:\n"
+            "/antispam"
+        )
+
+    else:
+        return
+
+    await query.edit_message_text(
+        f"{title}\n\n"
+        f"Selected Chat ID: {chat_id}\n"
+        f"Chat Type: {chat_type}\n\n"
+        f"{description}",
+        reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(
+                    "⚙️ Settings",
+                    callback_data="feature:settings"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "⬅ Main Menu",
+                    callback_data="menu:home"
+                )
+            ]
+        ])
     )
     # ==========================================
-# VERSION 1 - PART 13/15
-# CLONE GROUP DATA
+# VERSION 2 - PART 13/15
+# GROUP / CHANNEL CLONE SYSTEM
 # ==========================================
 
-async def clone_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
+# ==========================================
+# CHECK SOURCE CHAT ACCESS
+# ==========================================
+
+async def check_clone_access(
+    chat_id,
+    user_id,
+    context
+):
+
+    try:
+
+        member = await context.bot.get_chat_member(
+            chat_id,
+            user_id
+        )
+
+        return member.status in (
+            "administrator",
+            "creator"
+        )
+
+    except TelegramError:
+
+        return False
+
+
+# ==========================================
+# CLONE FILTERS
+# ==========================================
+
+async def clone_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    message = update.effective_message
     user = update.effective_user
 
-    if not user:
+    if not message or not user:
         return
 
-    # Source group ID required
+    # Source chat ID required
     if not context.args:
 
-        await update.effective_message.reply_text(
-            "❌ Usage:\n"
-            "/clone SOURCE_GROUP_ID\n\n"
+        await message.reply_text(
+            "❌ Source Chat ID missing!\n\n"
+            "Usage:\n"
+            "/clone SOURCE_CHAT_ID\n\n"
             "Example:\n"
             "/clone -1001234567890"
         )
         return
 
     try:
+
         source_chat_id = int(context.args[0])
 
     except ValueError:
 
-        await update.effective_message.reply_text(
-            "❌ Invalid source group ID."
+        await message.reply_text(
+            "❌ Invalid Source Chat ID."
         )
         return
 
-    # Destination group
-    destination_chat_id = await get_managed_group(
+    # Destination chat
+    destination_chat_id = await get_managed_chat(
         update,
         context
     )
@@ -3510,42 +4028,74 @@ async def clone_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if source_chat_id == destination_chat_id:
 
-        await update.effective_message.reply_text(
-            "❌ Source and destination groups cannot be same."
+        await message.reply_text(
+            "❌ Source and destination cannot be the same."
         )
         return
 
-    # Check source group admin permission
-    if not await is_admin(
+    # Check source registered
+    with db() as conn:
+
+        source = conn.execute(
+            """
+            SELECT chat_id, chat_type, title
+            FROM chats
+            WHERE chat_id = ?
+            """,
+            (source_chat_id,)
+        ).fetchone()
+
+    if not source:
+
+        await message.reply_text(
+            "❌ Source chat is not registered with this bot.\n\n"
+            "Add the bot to the source chat and register it first."
+        )
+        return
+
+    # Check user is admin in source
+    source_access = await check_clone_access(
         source_chat_id,
         user.id,
         context
-    ):
+    )
 
-        await update.effective_message.reply_text(
-            "❌ You must be an admin in the source group too."
+    if not source_access:
+
+        await message.reply_text(
+            "❌ You must be an administrator in the source chat."
         )
         return
 
-    # Check bot admin in source group
-    if not await is_bot_admin(
+    # Check user is admin in destination
+    destination_access = await check_clone_access(
+        destination_chat_id,
+        user.id,
+        context
+    )
+
+    if not destination_access:
+
+        await message.reply_text(
+            "❌ You must be an administrator in the destination chat."
+        )
+        return
+
+    # Check bot admin in both chats
+    source_bot_admin = await is_bot_admin(
         source_chat_id,
         context
-    ):
+    )
 
-        await update.effective_message.reply_text(
-            "❌ Bot must be admin in the source group."
-        )
-        return
-
-    # Check bot admin in destination group
-    if not await is_bot_admin(
+    destination_bot_admin = await is_bot_admin(
         destination_chat_id,
         context
-    ):
+    )
 
-        await update.effective_message.reply_text(
-            "❌ Bot must be admin in the destination group."
+    if not source_bot_admin or not destination_bot_admin:
+
+        await message.reply_text(
+            "❌ Bot must be administrator in both chats."
         )
         return
 
@@ -3556,9 +4106,16 @@ async def clone_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # Copy text filters
             conn.execute(
                 """
-                INSERT OR REPLACE INTO filters
-                (chat_id, keyword, reply)
+                DELETE FROM filters
+                WHERE chat_id = ?
+                """,
+                (destination_chat_id,)
+            )
 
+            conn.execute(
+                """
+                INSERT INTO filters
+                (chat_id, keyword, reply)
                 SELECT ?, keyword, reply
                 FROM filters
                 WHERE chat_id = ?
@@ -3569,13 +4126,31 @@ async def clone_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             )
 
-            # Copy button and mic filters
+            # Copy button filters
             conn.execute(
                 """
-                INSERT OR REPLACE INTO button_filters
-                (chat_id, keyword, reply, button_text, button_url)
+                DELETE FROM button_filters
+                WHERE chat_id = ?
+                """,
+                (destination_chat_id,)
+            )
 
-                SELECT ?, keyword, reply, button_text, button_url
+            conn.execute(
+                """
+                INSERT INTO button_filters
+                (
+                    chat_id,
+                    keyword,
+                    reply,
+                    button_text,
+                    button_url
+                )
+                SELECT
+                    ?,
+                    keyword,
+                    reply,
+                    button_text,
+                    button_url
                 FROM button_filters
                 WHERE chat_id = ?
                 """,
@@ -3588,9 +4163,16 @@ async def clone_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # Copy media filters
             conn.execute(
                 """
-                INSERT OR REPLACE INTO media_filters
-                (chat_id, media_type, reply)
+                DELETE FROM media_filters
+                WHERE chat_id = ?
+                """,
+                (destination_chat_id,)
+            )
 
+            conn.execute(
+                """
+                INSERT INTO media_filters
+                (chat_id, media_type, reply)
                 SELECT ?, media_type, reply
                 FROM media_filters
                 WHERE chat_id = ?
@@ -3601,7 +4183,15 @@ async def clone_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             )
 
-            # Copy group settings
+            # Copy selected settings
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO settings (chat_id)
+                VALUES (?)
+                """,
+                (destination_chat_id,)
+            )
+
             source_settings = conn.execute(
                 """
                 SELECT welcome,
@@ -3609,7 +4199,6 @@ async def clone_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
                        auto_filter,
                        welcome_enabled,
                        welcome_mode
-
                 FROM settings
                 WHERE chat_id = ?
                 """,
@@ -3620,54 +4209,59 @@ async def clone_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO settings
-                    (
-                        chat_id,
-                        welcome,
-                        antispam,
-                        auto_filter,
-                        welcome_enabled,
-                        welcome_mode
-                    )
-
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    UPDATE settings
+                    SET welcome = ?,
+                        antispam = ?,
+                        auto_filter = ?,
+                        welcome_enabled = ?,
+                        welcome_mode = ?,
+                        last_welcome_message_id = NULL
+                    WHERE chat_id = ?
                     """,
                     (
-                        destination_chat_id,
                         source_settings["welcome"],
                         source_settings["antispam"],
                         source_settings["auto_filter"],
                         source_settings["welcome_enabled"],
-                        source_settings["welcome_mode"]
+                        source_settings["welcome_mode"],
+                        destination_chat_id
                     )
                 )
 
-        await update.effective_message.reply_text(
-            "✅ GROUP CLONED SUCCESSFULLY!\n\n"
-            f"Source ID: `{source_chat_id}`\n"
-            f"Destination ID: `{destination_chat_id}`\n\n"
+            # Reset destination once-welcome history
+            conn.execute(
+                """
+                DELETE FROM welcome_seen
+                WHERE chat_id = ?
+                """,
+                (destination_chat_id,)
+            )
+
+        await message.reply_text(
+            "✅ CLONE COMPLETED!\n\n"
+            f"Source Chat: {source_chat_id}\n"
+            f"Destination Chat: {destination_chat_id}\n\n"
             "Copied:\n"
-            "• Text Filters\n"
-            "• Button Filters\n"
-            "• Mic Filters\n"
-            "• Media Filters\n"
-            "• Welcome Settings\n"
-            "• Auto Filter Settings\n"
-            "• Anti-Spam Settings",
-            parse_mode="Markdown"
+            "✅ Text Filters\n"
+            "✅ Button Filters\n"
+            "✅ Media Filters\n"
+            "✅ Welcome Settings\n"
+            "✅ Anti-Spam Settings\n"
+            "✅ Auto Filter Settings"
         )
 
-    except Exception as e:
+    except Exception:
 
-        logger.exception("Clone group error")
+        logger.exception(
+            "Clone operation failed."
+        )
 
-        await update.effective_message.reply_text(
-            "❌ Clone failed. Please check the group permissions "
-            "and try again."
+        await message.reply_text(
+            "❌ Clone failed. Check the bot logs and database."
         )
         # ==========================================
-# VERSION 1 - PART 14/15
-# HELP, GUIDE, BROADCAST & PANEL
+# VERSION 2 - PART 14/15
+# HELP, GUIDE, STATS & BROADCAST
 # ==========================================
 
 
@@ -3680,64 +4274,63 @@ async def help_command(
     context: ContextTypes.DEFAULT_TYPE
 ):
 
-    message = (
-        "📚 TEACH GURU FILTER BOT - HELP\n\n"
+    text = (
+        "📚 TEACH GURU FILTER BOT\n"
+        "COMMAND HELP\n\n"
 
-        "👤 GENERAL COMMANDS\n"
-        "/start - Start the bot\n"
-        "/help - Show help menu\n"
-        "/guide - Full usage guide\n"
-        "/panel - Open dashboard\n\n"
-
-        "🔎 TEXT FILTERS\n"
-        "/add keyword reply - Add filter\n"
-        "/del keyword - Delete filter\n"
-        "/filters - List filters\n\n"
+        "📝 TEXT FILTERS\n"
+        "/add keyword reply\n"
+        "/del keyword\n"
+        "/filters\n"
+        "/auto on\n"
+        "/auto off\n\n"
 
         "🔘 BUTTON FILTERS\n"
-        "/addbutton keyword | reply | button text | url\n"
+        "/addbutton keyword | reply | button | URL\n"
+        "/editbutton keyword | reply | button | URL\n"
         "/delbutton keyword\n"
-        "/editbutton keyword | reply | button text | url\n\n"
-
-        "🎤 MIC FILTERS\n"
-        "/addmic keyword | reply | button text | url\n"
-        "/delmic keyword\n\n"
+        "/listbutton\n\n"
 
         "📁 MEDIA FILTERS\n"
         "/addmedia type | reply\n"
         "/delmedia type\n"
-        "/medialist - List media filters\n\n"
+        "/medialist\n\n"
 
-        "⚙️ GROUP SETTINGS\n"
-        "/auto on - Enable auto filter\n"
-        "/auto off - Disable auto filter\n"
-        "/antispam on - Enable anti-spam\n"
-        "/antispam off - Disable anti-spam\n"
-        "/settings - View group settings\n\n"
+        "👋 WELCOME\n"
+        "/setwelcome message\n"
+        "/welcome on\n"
+        "/welcome off\n"
+        "/welcomemode always\n"
+        "/welcomemode once\n"
+        "/delwelcome\n"
+        "/resetwelcome\n"
+        "/dellastwelcome\n\n"
 
-        "👋 WELCOME SETTINGS\n"
-        "/welcome Your welcome message\n"
-        "/welcomedel - Delete welcome message\n"
-        "/welcomesettings - Welcome settings\n\n"
+        "🛡️ ANTI-SPAM\n"
+        "/antispam on\n"
+        "/antispam off\n\n"
+
+        "⚙️ DASHBOARD\n"
+        "/start\n"
+        "/panel\n"
+        "/register\n"
+        "/guide\n\n"
 
         "👑 OWNER COMMANDS\n"
-        "/setstart - Set bot start message\n"
-        "/addstartbutton Text | URL\n"
+        "/stats\n"
+        "/broadcast message\n"
+        "/setstart message\n"
+        "/resetstart\n"
+        "/addstartbutton name | URL\n"
         "/delstartbutton ID\n"
         "/startbuttons\n"
-        "/movestartbutton ID POSITION\n"
-        "/stats - Private bot statistics\n"
-        "/botstats - Public statistics\n"
-        "/broadcast Message\n\n"
-
-        "🔄 GROUP CLONE\n"
-        "/clone SOURCE_GROUP_ID\n"
-        "/registergroup - Register current group\n\n"
-
-        "Need help? Use /guide"
+        "/movestartbutton ID position\n"
+        "/targetfilter\n"
+        "/targetstatus\n"
+        "/clone SOURCE_CHAT_ID"
     )
 
-    await update.effective_message.reply_text(message)
+    await update.effective_message.reply_text(text)
 
 
 # ==========================================
@@ -3749,64 +4342,123 @@ async def guide_command(
     context: ContextTypes.DEFAULT_TYPE
 ):
 
-    message = (
-        "📖 TEACH GURU FILTER BOT - GUIDE\n\n"
+    text = (
+        "📖 TEACH GURU FILTER BOT GUIDE\n\n"
 
-        "1️⃣ REGISTER YOUR GROUP\n"
-        "• Add the bot to your group.\n"
-        "• Make the bot an administrator.\n"
-        "• Run /registergroup inside the group.\n\n"
+        "STEP 1:\n"
+        "Add the bot to your Telegram Group or Channel.\n\n"
 
-        "2️⃣ OPEN DASHBOARD\n"
-        "• Open the bot's private chat.\n"
-        "• Send /panel.\n"
-        "• Select your registered group.\n\n"
+        "STEP 2:\n"
+        "Make the bot an Administrator.\n\n"
 
-        "3️⃣ ADD TEXT FILTER\n"
-        "Example:\n"
-        "/add hello Hello! Welcome.\n\n"
+        "STEP 3:\n"
+        "Open the bot and press /start.\n\n"
 
-        "4️⃣ ADD BUTTON FILTER\n"
-        "Format:\n"
-        "/addbutton keyword | reply | button text | URL\n\n"
+        "STEP 4:\n"
+        "Select Group or Select Channel.\n\n"
 
-        "5️⃣ ADD MEDIA FILTER\n"
-        "Example:\n"
-        "/addmedia photo | Thanks for sharing!\n\n"
+        "STEP 5:\n"
+        "Select your registered chat.\n\n"
 
-        "6️⃣ SET WELCOME MESSAGE\n"
-        "Example:\n"
-        "/welcome Welcome {name} to {group}!\n\n"
+        "STEP 6:\n"
+        "Open Text Filters, Button Filters or Media Filters.\n\n"
 
-        "Available variables:\n"
-        "{name} - Member name\n"
-        "{username} - Telegram username\n"
-        "{group} - Group name\n\n"
+        "STEP 7:\n"
+        "Add your filters using the commands shown in the dashboard.\n\n"
 
-        "7️⃣ ENABLE AUTO FILTER\n"
-        "/auto on\n\n"
-
-        "8️⃣ ENABLE ANTI-SPAM\n"
-        "/antispam on\n\n"
-
-        "9️⃣ CLONE GROUP DATA\n"
-        "Select destination group, then use:\n"
-        "/clone SOURCE_GROUP_ID\n\n"
-
-        "⚠️ IMPORTANT\n"
-        "• You must be a group admin.\n"
-        "• Bot must be an administrator.\n"
-        "• Anonymous admin commands may not work.\n"
-        "• Telegram inline buttons do not support custom "
-        "background colours."
+        "IMPORTANT:\n"
+        "Auto Filter must be ON.\n"
+        "Bot must have the required admin permissions."
     )
 
-    await update.effective_message.reply_text(message)
+    await update.effective_message.reply_text(text)
+
+
+# ==========================================
+# PANEL COMMAND
+# ==========================================
+
+async def panel_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    await show_main_dashboard(
+        update,
+        context
+    )
+
+
+# ==========================================
+# BOT STATISTICS
+# ==========================================
+
+async def stats_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    if not is_owner(update):
+
+        await update.effective_message.reply_text(
+            "❌ Owner only command."
+        )
+        return
+
+    with db() as conn:
+
+        groups = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM chats
+            WHERE chat_type IN ('group', 'supergroup')
+            """
+        ).fetchone()[0]
+
+        channels = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM chats
+            WHERE chat_type = 'channel'
+            """
+        ).fetchone()[0]
+
+        text_filters = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM filters
+            """
+        ).fetchone()[0]
+
+        button_filters = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM button_filters
+            """
+        ).fetchone()[0]
+
+        media_filters = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM media_filters
+            """
+        ).fetchone()[0]
+
+    text = (
+        "📊 TEACH GURU FILTER BOT STATS\n\n"
+        f"👥 Groups: {groups}\n"
+        f"📢 Channels: {channels}\n\n"
+        f"📝 Text Filters: {text_filters}\n"
+        f"🔘 Button Filters: {button_filters}\n"
+        f"📁 Media Filters: {media_filters}\n\n"
+        "✅ Database Status: Connected"
+    )
+
+    await update.effective_message.reply_text(text)
 
 
 # ==========================================
 # BROADCAST COMMAND
-# OWNER ONLY
 # ==========================================
 
 async def broadcast_command(
@@ -3817,45 +4469,42 @@ async def broadcast_command(
     if not is_owner(update):
 
         await update.effective_message.reply_text(
-            "❌ Only bot owner can use broadcast."
+            "❌ Owner only command."
         )
         return
 
-    if not context.args:
+    message = update.effective_message
 
-        await update.effective_message.reply_text(
-            "Usage:\n/broadcast Your message"
+    broadcast_text = message.text.partition(" ")[2].strip()
+
+    if not broadcast_text:
+
+        await message.reply_text(
+            "❌ Broadcast message missing!\n\n"
+            "Use:\n"
+            "/broadcast Your announcement here."
         )
         return
-
-    broadcast_text = " ".join(context.args)
 
     with db() as conn:
 
-        groups = conn.execute(
+        chats = conn.execute(
             """
             SELECT chat_id
             FROM chats
             """
         ).fetchall()
 
-    if not groups:
-
-        await update.effective_message.reply_text(
-            "❌ No registered groups found."
-        )
-        return
-
     success = 0
     failed = 0
 
-    status_message = await update.effective_message.reply_text(
+    status_message = await message.reply_text(
         "📢 Broadcast started..."
     )
 
-    for group in groups:
+    for row in chats:
 
-        chat_id = group["chat_id"]
+        chat_id = row["chat_id"]
 
         try:
 
@@ -3879,15 +4528,49 @@ async def broadcast_command(
         "📢 BROADCAST COMPLETED\n\n"
         f"✅ Successful: {success}\n"
         f"❌ Failed: {failed}\n"
-        f"📊 Total Groups: {len(groups)}"
+        f"📊 Total: {len(chats)}"
     )
 
 
 # ==========================================
-# PANEL COMMAND
+# REGISTER COMMAND
 # ==========================================
 
-async def panel_command(
+async def register_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    chat = update.effective_chat
+
+    if not chat:
+
+        await update.effective_message.reply_text(
+            "❌ Chat not found."
+        )
+        return
+
+    if chat.type not in (
+        ChatType.GROUP,
+        ChatType.SUPERGROUP
+    ):
+
+        await update.effective_message.reply_text(
+            "Use /register inside your Group."
+        )
+        return
+
+    await register_chat_command(
+        update,
+        context
+    )
+
+
+# ==========================================
+# REGISTER CHANNEL BY ID
+# ==========================================
+
+async def register_channel_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
 ):
@@ -3895,19 +4578,210 @@ async def panel_command(
     if update.effective_chat.type != ChatType.PRIVATE:
 
         await update.effective_message.reply_text(
-            "📩 Please open the bot in private chat "
-            "to use the dashboard."
+            "Use this command in the bot's private chat."
         )
         return
 
-    await show_dashboard(
-        update,
-        context
-    )
-    # ==========================================
-# VERSION 1 - PART 15/15
-# HANDLERS, ERROR HANDLER & MAIN
+    if not context.args:
+
+        await update.effective_message.reply_text(
+            "Usage:\n/registerchannel CHANNEL_ID"
+        )
+        return
+
+    try:
+
+        channel_id = int(context.args[0])
+
+    except ValueError:
+
+        await update.effective_message.reply_text(
+            "❌ Invalid Channel ID."
+        )
+        return
+
+    user_id = update.effective_user.id
+
+    try:
+
+        channel = await context.bot.get_chat(
+            channel_id
+        )
+
+        if channel.type != ChatType.CHANNEL:
+
+            await update.effective_message.reply_text(
+                "❌ This ID is not a channel."
+            )
+            return
+
+        user_member = await context.bot.get_chat_member(
+            channel_id,
+            user_id
+        )
+
+        if user_member.status not in (
+            "administrator",
+            "creator"
+        ):
+
+            await update.effective_message.reply_text(
+                "❌ You must be a channel administrator."
+            )
+            return
+
+        bot_member = await context.bot.get_chat_member(
+            channel_id,
+            context.bot.id
+        )
+
+        if bot_member.status not in (
+            "administrator",
+            "creator"
+        ):
+
+            await update.effective_message.reply_text(
+                "❌ Make the bot a channel administrator first."
+            )
+            return
+
+        save_chat(channel)
+
+        await update.effective_message.reply_text(
+            "✅ CHANNEL REGISTERED!\n\n"
+            f"Name: {channel.title}\n"
+            f"ID: {channel.id}"
+        )
+
+    except TelegramError:
+
+        logger.exception(
+            "Channel registration failed."
+        )
+
+        await update.effective_message.reply_text(
+            "❌ Could not register channel.\n"
+            "Check the Channel ID and bot permissions."
+        )
+        # ==========================================
+# VERSION 2 - PART 15/15
+# FINAL HANDLERS & BOT STARTUP
 # ==========================================
+
+
+# ==========================================
+# FIXED SETTINGS CALLBACK
+# Replaces Part 12 settings_callback
+# ==========================================
+
+async def settings_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    query = update.callback_query
+    await query.answer()
+
+    parts = query.data.split(":")
+
+    if len(parts) < 3:
+        return
+
+    action = parts[1]
+
+    if action == "refresh":
+
+        if len(parts) != 3:
+            return
+
+        chat_id = int(parts[2])
+        option = None
+
+    else:
+
+        if len(parts) != 4:
+            return
+
+        option = parts[2]
+
+        try:
+            chat_id = int(parts[3])
+        except ValueError:
+            return
+
+        if option not in ("on", "off"):
+            return
+
+    user_id = query.from_user.id
+
+    selected = get_selected_chat(user_id)
+
+    if not selected or selected["chat_id"] != chat_id:
+
+        await query.edit_message_text(
+            "❌ Select this chat first."
+        )
+        return
+
+    if not await is_admin(chat_id, user_id, context):
+
+        await query.edit_message_text(
+            "❌ You are not an administrator of this chat."
+        )
+        return
+
+    if not await is_bot_admin(chat_id, context):
+
+        await query.edit_message_text(
+            "❌ Bot must be an administrator first."
+        )
+        return
+
+    if action == "auto":
+        column = "auto_filter"
+
+    elif action == "spam":
+        column = "antispam"
+
+    elif action == "welcome":
+        column = "welcome_enabled"
+
+    elif action == "refresh":
+
+        await show_chat_settings(
+            query,
+            chat_id
+        )
+        return
+
+    else:
+        return
+
+    value = 1 if option == "on" else 0
+
+    with db() as conn:
+
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO settings (chat_id)
+            VALUES (?)
+            """,
+            (chat_id,)
+        )
+
+        conn.execute(
+            f"""
+            UPDATE settings
+            SET {column} = ?
+            WHERE chat_id = ?
+            """,
+            (value, chat_id)
+        )
+
+    await show_chat_settings(
+        query,
+        chat_id
+    )
 
 
 # ==========================================
@@ -3919,25 +4793,46 @@ async def error_handler(
     context: ContextTypes.DEFAULT_TYPE
 ):
 
-    logger.exception(
-        "Telegram bot error:",
+    logger.error(
+        "Telegram update error",
         exc_info=context.error
     )
 
 
 # ==========================================
-# MAIN FUNCTION
+# UNKNOWN COMMAND HANDLER
+# ==========================================
+
+async def unknown_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    if update.effective_message:
+
+        await update.effective_message.reply_text(
+            "❌ Unknown command.\n\n"
+            "Use /help to see available commands."
+        )
+
+
+# ==========================================
+# BOT STARTUP
 # ==========================================
 
 def main():
 
     if not TOKEN:
 
-        raise SystemExit(
-            "ERROR: BOT_TOKEN environment variable is missing!"
+        logger.error(
+            "BOT_TOKEN environment variable is missing."
         )
 
-    # Initialize database
+        raise SystemExit(
+            "Please set BOT_TOKEN in hosting environment."
+        )
+
+    # Create database tables
     setup_db()
 
     # Build application
@@ -3948,9 +4843,22 @@ def main():
     )
 
     # ======================================
-    # GENERAL COMMANDS
+    # GROUP -1 : CHAT TRACKING
     # ======================================
 
+    application.add_handler(
+        MessageHandler(
+            filters.ALL,
+            track_chat
+        ),
+        group=-1
+    )
+
+    # ======================================
+    # GROUP 0 : COMMAND HANDLERS
+    # ======================================
+
+    # Basic commands
     application.add_handler(
         CommandHandler("start", start_command)
     )
@@ -3967,14 +4875,16 @@ def main():
         CommandHandler("panel", panel_command)
     )
 
+    # Registration
     application.add_handler(
-        CommandHandler("registergroup", register_group)
+        CommandHandler("register", register_command)
     )
 
-    # ======================================
-    # TEXT FILTER COMMANDS
-    # ======================================
+    application.add_handler(
+        CommandHandler("registerchannel", register_channel_command)
+    )
 
+    # Text filters
     application.add_handler(
         CommandHandler("add", add_filter)
     )
@@ -3987,10 +4897,11 @@ def main():
         CommandHandler("filters", list_filters)
     )
 
-    # ======================================
-    # BUTTON FILTER COMMANDS
-    # ======================================
+    application.add_handler(
+        CommandHandler("auto", auto_filter_command)
+    )
 
+    # Button filters
     application.add_handler(
         CommandHandler("addbutton", add_button_filter)
     )
@@ -4003,22 +4914,11 @@ def main():
         CommandHandler("editbutton", edit_button_filter)
     )
 
-    # ======================================
-    # MIC FILTER COMMANDS
-    # ======================================
-
     application.add_handler(
-        CommandHandler("addmic", add_mic_filter)
+        CommandHandler("listbutton", list_button_filters)
     )
 
-    application.add_handler(
-        CommandHandler("delmic", delete_mic_filter)
-    )
-
-    # ======================================
-    # MEDIA FILTER COMMANDS
-    # ======================================
-
+    # Media filters
     application.add_handler(
         CommandHandler("addmedia", add_media_filter)
     )
@@ -4031,44 +4931,43 @@ def main():
         CommandHandler("medialist", list_media_filters)
     )
 
-    # ======================================
-    # WELCOME COMMANDS
-    # ======================================
-
+    # Welcome commands
     application.add_handler(
-        CommandHandler("welcome", set_welcome)
+        CommandHandler("setwelcome", set_welcome)
     )
 
     application.add_handler(
-        CommandHandler("welcomedel", delete_welcome)
+        CommandHandler("delwelcome", delete_welcome)
     )
 
     application.add_handler(
-        CommandHandler("welcomesettings", welcome_settings)
+        CommandHandler("welcome", welcome_command)
     )
-
-    # ======================================
-    # GROUP SETTINGS
-    # ======================================
 
     application.add_handler(
-        CommandHandler("auto", auto_filter_command)
+        CommandHandler("welcomemode", welcome_mode_command)
     )
 
+    application.add_handler(
+        CommandHandler("resetwelcome", reset_welcome_seen)
+    )
+
+    application.add_handler(
+        CommandHandler("dellastwelcome", delete_last_welcome)
+    )
+
+    # Anti-spam
     application.add_handler(
         CommandHandler("antispam", antispam_command)
     )
 
-    application.add_handler(
-        CommandHandler("settings", settings_command)
-    )
-
-    # ======================================
-    # START MESSAGE & BUTTONS
-    # ======================================
-
+    # Start message and buttons
     application.add_handler(
         CommandHandler("setstart", set_start_message)
+    )
+
+    application.add_handler(
+        CommandHandler("resetstart", reset_start_message)
     )
 
     application.add_handler(
@@ -4087,89 +4986,81 @@ def main():
         CommandHandler("movestartbutton", move_start_button)
     )
 
-    # ======================================
-    # STATISTICS
-    # ======================================
+    # Clone
+    application.add_handler(
+        CommandHandler("clone", clone_command)
+    )
 
+    # Owner commands
     application.add_handler(
         CommandHandler("stats", stats_command)
-    )
-
-    application.add_handler(
-        CommandHandler("botstats", botstats_command)
-    )
-
-    # ======================================
-    # CLONE & BROADCAST
-    # ======================================
-
-    application.add_handler(
-        CommandHandler("clone", clone_group)
     )
 
     application.add_handler(
         CommandHandler("broadcast", broadcast_command)
     )
 
-    # ======================================
-    # CALLBACK HANDLERS
-    # ======================================
-
     application.add_handler(
-        CallbackQueryHandler(
-            select_group_callback,
-            pattern=r"^select_group:"
-        )
+        CommandHandler("targetfilter", setup_target_group_filter)
     )
 
     application.add_handler(
-        CallbackQueryHandler(
-            refresh_groups_callback,
-            pattern=r"^refresh_groups$"
-        )
+        CommandHandler("targetstatus", target_group_filter_status)
     )
+
+    # ======================================
+    # GROUP 0 : DASHBOARD CALLBACKS
+    # ======================================
 
     application.add_handler(
         CallbackQueryHandler(
             dashboard_callback,
-            pattern=r"^dashboard:"
+            pattern=r"^menu:"
         )
     )
 
     application.add_handler(
         CallbackQueryHandler(
-            welcome_callback,
-            pattern=r"^welcome:"
+            select_chat_callback,
+            pattern=r"^choose:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            refresh_chat_callback,
+            pattern=r"^refresh:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            feature_callback,
+            pattern=r"^feature:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            settings_callback,
+            pattern=r"^setting:"
         )
     )
 
     # ======================================
-    # TRACK GROUPS
-    # Run before other message handlers
-    # ======================================
-
-    application.add_handler(
-        MessageHandler(
-            filters.ALL,
-            track_chat
-        ),
-        group=-1
-    )
-
-    # ======================================
-    # NEW MEMBER WELCOME
+    # GROUP 1 : NEW MEMBER WELCOME
     # ======================================
 
     application.add_handler(
         MessageHandler(
             filters.StatusUpdate.NEW_CHAT_MEMBERS,
-            welcome_new_member
+            new_member_welcome
         ),
-        group=0
+        group=1
     )
 
     # ======================================
-    # ANTI-SPAM HANDLER
+    # GROUP 2 : ANTI-SPAM
     # ======================================
 
     application.add_handler(
@@ -4177,19 +5068,31 @@ def main():
             filters.ALL & ~filters.COMMAND,
             antispam_message
         ),
-        group=1
+        group=2
     )
 
     # ======================================
-    # AUTO FILTER HANDLER
+    # GROUP 3 : ADVANCED AUTO FILTER
     # ======================================
 
     application.add_handler(
         MessageHandler(
             filters.ALL & ~filters.COMMAND,
-            auto_filter_message
+            advanced_auto_filter_message
         ),
-        group=2
+        group=3
+    )
+
+    # ======================================
+    # UNKNOWN COMMAND
+    # ======================================
+
+    application.add_handler(
+        MessageHandler(
+            filters.COMMAND,
+            unknown_command
+        ),
+        group=4
     )
 
     # ======================================
@@ -4200,22 +5103,22 @@ def main():
         error_handler
     )
 
-    # ======================================
-    # START BOT
-    # ======================================
-
     logger.info(
-        "%s is starting...",
-        BOT_NAME
+        "Teach Guru Filter Bot started successfully."
     )
 
+    # ======================================
+    # START POLLING
+    # ======================================
+
     application.run_polling(
-        allowed_updates=Update.ALL_TYPES
+        allowed_updates=Update.ALL_TYPES,
+        drop_pending_updates=True
     )
 
 
 # ==========================================
-# RUN APPLICATION
+# RUN BOT
 # ==========================================
 
 if __name__ == "__main__":
