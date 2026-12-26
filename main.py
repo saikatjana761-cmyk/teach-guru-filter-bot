@@ -5435,25 +5435,11 @@ required_functions
 if __name__ == "__main__":
     main()
     # ==========================================
-
+# ==========================================
 # VERSION 3 - PART 15C/15
 # STARTUP VALIDATION
 # ==========================================
 
-required_functions = [
-    "setup_db",
-    "setup_button_filter_items",
-    "setup_welcome_custom_tables",
-    "setup_approval_mode",
-    "start_command",
-    "help_command",
-    "menu_callback",
-    "choose_chat_callback",
-    "group_dashboard_callback",
-    "filter_callback",
-    "approval_mode_callback",
-    "group_settings_callback",
-    "group_statistics_callback",
 required_functions = [
     "setup_db",
     "setup_button_filter_items",
