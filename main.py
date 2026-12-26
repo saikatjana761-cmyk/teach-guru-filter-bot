@@ -5123,3 +5123,372 @@ def main():
 
 if __name__ == "__main__":
     main()
+# ==========================================
+# VERSION 3 - PART 15A/15
+# DATABASE INITIALIZATION
+# ==========================================
+
+def initialize_all_databases():
+
+    setup_db()
+
+    setup_button_filter_items()
+
+    setup_welcome_custom_tables()
+
+    setup_approval_mode()
+
+    logging.info("All database tables initialized.")
+    # ==========================================
+# VERSION 3 - PART 15B/15
+# MAIN APPLICATION
+# ==========================================
+
+def main():
+
+    if not BOT_TOKEN:
+        raise RuntimeError(
+            "BOT_TOKEN environment variable is missing."
+        )
+
+    logging.basicConfig(
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        level=logging.INFO
+    )
+
+    initialize_all_databases()
+
+    application = (
+        Application.builder()
+        .token(BOT_TOKEN)
+        .build()
+    )
+
+    # ======================================
+    # COMMAND HANDLERS
+    # ======================================
+
+    application.add_handler(
+        CommandHandler("start", start_command)
+    )
+
+    application.add_handler(
+        CommandHandler("help", help_command)
+    )
+
+    application.add_handler(
+        CommandHandler("guide", help_command)
+    )
+
+    application.add_handler(
+        CommandHandler("registerchat", registerchat_command)
+    )
+
+    application.add_handler(
+        CommandHandler("stats", owner_stats_command)
+    )
+
+    application.add_handler(
+        CommandHandler("broadcast", broadcast_command)
+    )
+
+    application.add_handler(
+        CommandHandler("clone", clone_command)
+    )
+
+    # ======================================
+    # DASHBOARD CALLBACKS
+    # ======================================
+
+    application.add_handler(
+        CallbackQueryHandler(
+            menu_callback,
+            pattern=r"^menu:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            choose_chat_callback,
+            pattern=r"^select:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            group_dashboard_callback,
+            pattern=r"^group:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            filter_callback,
+            pattern=r"^filter:"
+        )
+    )
+
+    # ======================================
+    # FILTER CALLBACKS
+    # ======================================
+
+    application.add_handler(
+        CallbackQueryHandler(
+            text_filter_callback,
+            pattern=r"^text:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            button_filter_callback,
+            pattern=r"^button:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            button_filter_pick_callback,
+            pattern=r"^buttonpick:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            button_row_callback,
+            pattern=r"^buttonrow:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            button_filter_callback,
+            pattern=r"^buttonstyle:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            media_filter_callback,
+            pattern=r"^media:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            media_filter_pick_callback,
+            pattern=r"^mediapick:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            media_save_callback,
+            pattern=r"^mediasave:"
+        )
+    )
+
+    # ======================================
+    # WELCOME CALLBACKS
+    # ======================================
+
+    application.add_handler(
+        CallbackQueryHandler(
+            welcome_callback,
+            pattern=r"^welcome:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            welcome_custom_callback,
+            pattern=r"^wcustom:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            welcome_button_callback,
+            pattern=r"^wbutton:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            welcome_button_style_callback,
+            pattern=r"^wstyle:"
+        )
+    )
+
+    # ======================================
+    # APPROVAL / SETTINGS / STATISTICS
+    # ======================================
+
+    application.add_handler(
+        CallbackQueryHandler(
+            approval_mode_callback,
+            pattern=r"^approval:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            group_settings_callback,
+            pattern=r"^settings:"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            group_statistics_callback,
+            pattern=r"^stats:"
+        )
+    )
+
+    # ======================================
+    # HELP & GUIDE
+    # ======================================
+
+    application.add_handler(
+        CallbackQueryHandler(
+            guide_callback,
+            pattern=r"^guide:(?!back$)"
+        )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            guide_back_callback,
+            pattern=r"^guide:back$"
+        )
+    )
+
+    # ======================================
+    # JOIN REQUEST
+    # ======================================
+
+    application.add_handler(
+        ChatJoinRequestHandler(
+            approval_join_request
+        )
+    )
+
+    # ======================================
+    # NEW MEMBER WELCOME
+    # ======================================
+
+    application.add_handler(
+        MessageHandler(
+            filters.StatusUpdate.NEW_CHAT_MEMBERS,
+            welcome_new_member
+        )
+    )
+
+    # ======================================
+    # MESSAGE HANDLERS
+    # ======================================
+
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            handle_welcome_custom_input
+        ),
+        group=1
+    )
+
+    application.add_handler(
+        MessageHandler(
+            filters.ALL & ~filters.COMMAND,
+            handle_media_filter_input
+        ),
+        group=2
+    )
+
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            handle_button_filter_input
+        ),
+        group=3
+    )
+
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            handle_text_filter_input
+        ),
+        group=4
+    )
+
+    # ======================================
+    # BOT STARTUP
+    # ======================================
+
+    logging.info("Teach Guru Filter Bot is starting...")
+
+    application.run_polling(
+        allowed_updates=Update.ALL_TYPES,
+        drop_pending_updates=False
+    )
+
+
+if __name__ == "__main__":
+    main()
+    # ==========================================
+# VERSION 3 - PART 15C/15
+# STARTUP VALIDATION
+# ==========================================
+
+def validate_bot_configuration():
+
+    required_functions = [
+        "setup_db",
+        "setup_button_filter_items",
+        "setup_welcome_custom_tables",
+        "setup_approval_mode",
+        "start_command",
+        "help_command",
+        "menu_callback",
+        "choose_chat_callback",
+        "group_dashboard_callback",
+        "filter_callback",
+        "approval_mode_callback",
+        "group_settings_callback",
+        "group_statistics_callback",
+        "clone_command",
+        "welcome_new_member",
+        "approval_join_request",
+        "handle_welcome_custom_input",
+        "handle_media_filter_input",
+        "handle_button_filter_input",
+        "handle_text_filter_input",
+    ]
+
+    missing = []
+
+    for function_name in required_functions:
+
+        if function_name not in globals():
+            missing.append(function_name)
+
+        elif not callable(globals()[function_name]):
+            missing.append(function_name)
+
+    if missing:
+
+        print("\n❌ MISSING FUNCTIONS:")
+
+        for function_name in missing:
+            print(" -", function_name)
+
+        return False
+
+    print("\n✅ All required functions found.")
+
+    return True
+    if not validate_bot_configuration():
+    raise RuntimeError(
+        "Bot startup stopped: missing functions."
+    )
+
+initialize_all_databases()
