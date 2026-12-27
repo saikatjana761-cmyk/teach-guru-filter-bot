@@ -384,6 +384,7 @@ def dashboard_keyboard():
         [InlineKeyboardButton("🔎 Text Filters", callback_data="feature:text"),
          InlineKeyboardButton("🔘 Button Filters", callback_data="feature:button")],
         [InlineKeyboardButton("🎬 Media Filters", callback_data="feature:media")],
+        [InlineKeyboardButton("👁 Filters Preview", callback_data="feature:preview")],
         [InlineKeyboardButton("👋 Welcome Settings", callback_data="feature:welcome")],
         [InlineKeyboardButton("⚙️ Group Settings", callback_data="feature:settings"),
          InlineKeyboardButton("⚙️ Personal Commands", callback_data="feature:personal")],
@@ -479,6 +480,89 @@ async def show_dashboard(query, chat_id):
         f"📊 {get_chat_title(chat_id)}\n\nChoose a feature:",
         reply_markup=dashboard_keyboard(),
     )
+
+
+
+
+def build_filters_preview(chat_id):
+    """Read-only preview of all filters saved for the selected group."""
+    with db() as conn:
+        text_rows = conn.execute(
+            "SELECT keyword, reply_text FROM text_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
+            (chat_id,),
+        ).fetchall()
+        button_rows = conn.execute(
+            "SELECT keyword, reply_text, button_text FROM button_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
+            (chat_id,),
+        ).fetchall()
+        custom_buttons = conn.execute(
+            "SELECT keyword, text, button_type FROM button_filter_buttons WHERE chat_id=? ORDER BY keyword COLLATE NOCASE,row_number,id",
+            (chat_id,),
+        ).fetchall()
+        media_rows = conn.execute(
+            "SELECT keyword, media_type FROM media_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
+            (chat_id,),
+        ).fetchall()
+
+    total = len(text_rows) + len(button_rows) + len(media_rows)
+    lines = [
+        f"👁 FILTERS PREVIEW — {get_chat_title(chat_id)}",
+        "",
+        f"📊 Total: {total} filters",
+        f"🔎 Text: {len(text_rows)}  |  🔘 Button: {len(button_rows)}  |  🎬 Media: {len(media_rows)}",
+        "",
+        "🔎 TEXT FILTERS",
+    ]
+    if text_rows:
+        for row in text_rows[:12]:
+            reply = (row["reply_text"] or "").replace("\\n", " ").strip()
+            if len(reply) > 85:
+                reply = reply[:82] + "..."
+            lines.append(f"• {row['keyword']} → {reply or '(empty reply)'}")
+        if len(text_rows) > 12:
+            lines.append(f"…and {len(text_rows) - 12} more")
+    else:
+        lines.append("• No text filters saved.")
+
+    lines.extend(["", "🔘 BUTTON FILTERS"])
+    if button_rows:
+        for row in button_rows[:12]:
+            reply = (row["reply_text"] or "").replace("\\n", " ").strip()
+            if len(reply) > 65:
+                reply = reply[:62] + "..."
+            lines.append(f"• {row['keyword']} → {reply or '(no reply)'}")
+            if row["button_text"]:
+                lines.append(f"  ↳ Button: {row['button_text']}")
+        if len(button_rows) > 12:
+            lines.append(f"…and {len(button_rows) - 12} more")
+    else:
+        lines.append("• No button filters saved.")
+
+    if custom_buttons:
+        lines.extend(["", "🧩 CUSTOM BUTTONS"])
+        for row in custom_buttons[:16]:
+            lines.append(f"• {row['keyword']} — {row['text']} [{row['button_type']}]")
+        if len(custom_buttons) > 16:
+            lines.append(f"…and {len(custom_buttons) - 16} more")
+
+    lines.extend(["", "🎬 MEDIA FILTERS"])
+    if media_rows:
+        for row in media_rows[:12]:
+            lines.append(f"• {row['keyword']} — {row['media_type']}")
+        if len(media_rows) > 12:
+            lines.append(f"…and {len(media_rows) - 12} more")
+    else:
+        lines.append("• No media filters saved.")
+
+    lines.extend(["", "✅ Preview only. Nothing was changed or deleted."])
+    return "\\n".join(lines)[:3900]
+
+
+def filters_preview_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔄 Refresh Preview", callback_data="feature:preview")],
+        [InlineKeyboardButton("🔙 Back to Dashboard", callback_data="menu:dashboard")],
+    ])
 
 
 # ============================================================
@@ -838,7 +922,11 @@ async def finish_button_wizard(update, context, color):
                 )
             row = conn.execute("SELECT COALESCE(MAX(row_number),-1) n FROM button_filter_buttons WHERE chat_id=? AND keyword=?", (chat_id, keyword)).fetchone()
             insert_custom_button(conn, "button_filter_buttons", chat_id, values["name"], values["type"], values.get("data", ""), color, row["n"] + 1, keyword, values.get("emoji_id", ""))
-    await update.callback_query.edit_message_text("✅ Button saved. The selected Telegram button style has been applied where the user's Telegram client supports it.")
+    await update.callback_query.edit_message_text(
+        "✅ Button saved. The selected Telegram button style has been applied where the user's Telegram client supports it.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👁 View Filters Preview", callback_data="feature:preview")],
+                                           [InlineKeyboardButton("🔙 Back to Dashboard", callback_data="menu:dashboard")]]),
+    )
 
 
 # ============================================================
@@ -863,7 +951,10 @@ async def add_text_filter(update, context):
             conn.execute("INSERT OR REPLACE INTO text_filters(chat_id,keyword,reply,reply_text) VALUES(?,?,?,?)", (chat_id, keyword.lower(), reply, reply))
         else:
             conn.execute("INSERT OR REPLACE INTO text_filters(chat_id,keyword,reply_text) VALUES(?,?,?)", (chat_id, keyword.lower(), reply))
-    await update.effective_message.reply_text(f"✅ Text filter added: {keyword}")
+    await update.effective_message.reply_text(
+        f"✅ Text filter added: {keyword}",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👁 View Filters Preview", callback_data="feature:preview")]]),
+    )
 
 
 async def delete_text_filter(update, context):
@@ -909,7 +1000,10 @@ async def add_button_filter(update, context):
             conn.execute("INSERT OR REPLACE INTO button_filters(chat_id,keyword,reply_text,button_text,button_url) VALUES(?,?,?,?,?)", (chat_id, keyword.lower(), reply, label, url))
         conn.execute("DELETE FROM button_filter_buttons WHERE chat_id=? AND keyword=?", (chat_id, keyword.lower()))
         insert_custom_button(conn, "button_filter_buttons", chat_id, label, "link", url, "transparent", 0, keyword.lower())
-    await update.effective_message.reply_text("✅ Button filter added.")
+    await update.effective_message.reply_text(
+        "✅ Button filter added.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👁 View Filters Preview", callback_data="feature:preview")]]),
+    )
 
 
 async def delete_button_filter(update, context):
@@ -966,7 +1060,10 @@ async def add_media_filter(update, context):
         return
     with db() as conn:
         conn.execute("INSERT OR REPLACE INTO media_filters(chat_id,keyword,media_type,file_id,caption) VALUES(?,?,?,?,?)", (chat_id, keyword, media_type, file_id, source.caption or ""))
-    await message.reply_text(f"✅ Media filter saved: {keyword}")
+    await message.reply_text(
+        f"✅ Media filter saved: {keyword}",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👁 View Filters Preview", callback_data="feature:preview")]]),
+    )
 
 
 async def delete_media_filter(update, context):
@@ -1404,7 +1501,12 @@ async def feature_callback(update, context):
         await query.edit_message_text("⚠️ Bot must be administrator.")
         return
     feature = query.data.split(":", 1)[1]
-    if feature in ("text", "button", "media"):
+    if feature == "preview":
+        await query.edit_message_text(
+            build_filters_preview(chat_id),
+            reply_markup=filters_preview_keyboard(),
+        )
+    elif feature in ("text", "button", "media"):
         title = {"text": "🔎 TEXT FILTERS", "button": "🔘 BUTTON FILTERS", "media": "🎬 MEDIA FILTERS"}[feature]
         await query.edit_message_text(title + "\n\nChoose an action:", reply_markup=filter_menu_keyboard(feature))
     elif feature == "welcome":
