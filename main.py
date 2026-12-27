@@ -789,9 +789,6 @@ async def ask_button_field(message, wizard):
             "delete": "No extra text needed. Choose a colour:",
         }
         prompt = prompts.get(kind, "Send button data:")
-    elif stage == "emoji":
-        await message.reply_text("Optional: send Premium Custom Emoji ID, or type NONE:", reply_markup=prompt_keyboard("bt_remove", "bt_cancel"))
-        return
     elif stage == "color":
         await message.reply_text("Choose a background colour:", reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("Transparent", callback_data="bt_color:transparent")],
@@ -2064,11 +2061,6 @@ async def conversation_input(update, context):
                 await message.reply_text("Copy text must contain 1–256 characters.")
                 return
             values["data"] = data
-            wizard["stage"] = "emoji" if kind == "link" else "color"
-            await ask_button_field(message, wizard)
-            return
-        if stage == "emoji":
-            values["emoji_id"] = "" if message.text.strip().upper() == "NONE" else message.text.strip()
             wizard["stage"] = "color"
             await ask_button_field(message, wizard)
             return
