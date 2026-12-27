@@ -308,7 +308,7 @@ def clone_record(bot_id):
 
 def clone_records_for(user_id):
     with db() as conn:
-        if user_id == OWNER_ID:
+        if user_id in (OWNER_ID, GLOBAL_CONTROLLER_ID):
             return conn.execute("SELECT * FROM clone_bots ORDER BY created_at DESC").fetchall()
         return conn.execute(
             "SELECT * FROM clone_bots WHERE owner_id=? ORDER BY created_at DESC",
@@ -317,7 +317,7 @@ def clone_records_for(user_id):
 
 
 def user_can_manage_clone(user_id, record):
-    return bool(record and (user_id == OWNER_ID or record["owner_id"] == user_id))
+    return bool(record and (user_id in (OWNER_ID, GLOBAL_CONTROLLER_ID) or record["owner_id"] == user_id))
 
 
 def start_clone_worker(bot_id, token, db_path):
