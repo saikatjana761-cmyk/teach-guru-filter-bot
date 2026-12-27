@@ -230,10 +230,10 @@ def setup_db():
             INSERT OR IGNORE INTO start_config (id, message)
             VALUES (1, ?)
             """,
-            (
+                        (
                 "Welcome to Teach Guru Filter Bot!\n"
-                "Select a group or channel to manage."
-            )
+                "Select a group or channel to manage.",
+                        )
         )
 
 
