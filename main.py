@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 11 - ROBUST ADMIN VERIFICATION + DIAGNOSTIC LOGGING
+# VERSION 12 - MASTER FILTER GROUP + GLOBAL CONTROLLER
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -48,6 +48,8 @@ except ImportError:  # Older PTB versions use the callback fallback below.
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "2117701445"))
+GLOBAL_CONTROLLER_ID = int(os.getenv("GLOBAL_CONTROLLER_ID", "2117701445"))
+MASTER_FILTER_GROUP_ID = int(os.getenv("MASTER_FILTER_GROUP_ID", "2430366161"))
 DB_NAME = os.getenv("DB_NAME", "teach_guru_v5.db")
 CLONE_WORKER = os.getenv("CLONE_WORKER", "0") == "1"
 CLONE_MAX_PER_USER = 2
@@ -64,6 +66,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
+logger.info("Teach Guru Filter Bot Version 12 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
@@ -537,12 +540,12 @@ def get_managed_chat(update, context):
 
 
 def is_owner(update):
-    return bool(update.effective_user and update.effective_user.id == OWNER_ID)
+    return bool(update.effective_user and update.effective_user.id in (OWNER_ID, GLOBAL_CONTROLLER_ID))
 
 
 async def is_admin(context, chat_id, user_id):
     """Verify a human administrator, with a second Telegram API route as fallback."""
-    if user_id == OWNER_ID:
+    if user_id in (OWNER_ID, GLOBAL_CONTROLLER_ID):
         return True
 
     admin_statuses = ("administrator", "creator", "owner")
@@ -1415,15 +1418,18 @@ async def auto_filter_handler(update, context):
     if message.text.startswith("/") or not get_setting(chat.id, "auto_filter", 1):
         return
     key = message.text.strip().lower()
+    # Auto-enabled groups always read filters from the single master group.
+    # The ON/OFF setting remains local to the group receiving the message.
+    source_chat_id = MASTER_FILTER_GROUP_ID
     with db() as conn:
-        text_row = conn.execute("SELECT reply_text FROM text_filters WHERE chat_id=? AND keyword=?", (chat.id, key)).fetchone()
-        btn_row = conn.execute("SELECT * FROM button_filters WHERE chat_id=? AND keyword=?", (chat.id, key)).fetchone()
-        media_row = conn.execute("SELECT * FROM media_filters WHERE chat_id=? AND keyword=?", (chat.id, key)).fetchone()
+        text_row = conn.execute("SELECT reply_text FROM text_filters WHERE chat_id=? AND keyword=?", (source_chat_id, key)).fetchone()
+        btn_row = conn.execute("SELECT * FROM button_filters WHERE chat_id=? AND keyword=?", (source_chat_id, key)).fetchone()
+        media_row = conn.execute("SELECT * FROM media_filters WHERE chat_id=? AND keyword=?", (source_chat_id, key)).fetchone()
     if text_row:
         await message.reply_text(text_row["reply_text"])
         return
     if btn_row:
-        buttons = load_buttons("button_filter_buttons", chat.id, key)
+        buttons = load_buttons("button_filter_buttons", source_chat_id, key)
         if not buttons and btn_row["button_text"] and btn_row["button_url"]:
             await message.reply_text(btn_row["reply_text"] or "", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(btn_row["button_text"], url=btn_row["button_url"])]]))
         else:
