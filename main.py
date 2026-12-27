@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 12 - MASTER FILTER GROUP + GLOBAL CONTROLLER
+# VERSION 13 - FIXED MASTER FILTER GROUP CHAT ID
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -49,7 +49,7 @@ except ImportError:  # Older PTB versions use the callback fallback below.
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "2117701445"))
 GLOBAL_CONTROLLER_ID = int(os.getenv("GLOBAL_CONTROLLER_ID", "2117701445"))
-MASTER_FILTER_GROUP_ID = int(os.getenv("MASTER_FILTER_GROUP_ID", "2430366161"))
+MASTER_FILTER_GROUP_ID = -1002430366161
 DB_NAME = os.getenv("DB_NAME", "teach_guru_v5.db")
 CLONE_WORKER = os.getenv("CLONE_WORKER", "0") == "1"
 CLONE_MAX_PER_USER = 2
@@ -66,7 +66,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 12 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 13 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
