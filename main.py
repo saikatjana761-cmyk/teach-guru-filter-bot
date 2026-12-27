@@ -50,8 +50,8 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "2117701445"))
 DB_NAME = os.getenv("DB_NAME", "teach_guru_v5.db")
 CLONE_WORKER = os.getenv("CLONE_WORKER", "0") == "1"
-CLONE_MAX_PER_USER = 3
-CLONE_MAX_TOTAL = 10
+CLONE_MAX_PER_USER = 2
+CLONE_MAX_TOTAL = 5
 CLONE_KEY_FILE = os.getenv("CLONE_KEY_FILE", os.path.abspath(DB_NAME) + ".clone.key")
 clone_processes = {}
 clone_process_lock = threading.Lock()
