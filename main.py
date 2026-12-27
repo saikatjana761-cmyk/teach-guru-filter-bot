@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 7 - DASHBOARD, WELCOME EDITOR & BUTTON BUILDER
+# VERSION 9 - MEMBER BOT CLONING + VERSION 8 FILTER PREVIEW
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -12,12 +12,16 @@ import json
 import html
 import sqlite3
 import logging
+import sys
+import subprocess
+import threading
+import time
 from collections import defaultdict, deque
 from datetime import datetime
 from time import monotonic
 from urllib.parse import quote
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ChatPermissions
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ChatPermissions, Bot
 from telegram.constants import ChatType
 from telegram.error import TelegramError, RetryAfter, Forbidden
 from telegram.ext import (
@@ -29,6 +33,8 @@ from telegram.ext import (
     ContextTypes,
     filters,
 )
+
+from cryptography.fernet import Fernet, InvalidToken
 
 try:
     from telegram import CopyTextButton
@@ -43,6 +49,12 @@ except ImportError:  # Older PTB versions use the callback fallback below.
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "2117701445"))
 DB_NAME = os.getenv("DB_NAME", "teach_guru_v5.db")
+CLONE_WORKER = os.getenv("CLONE_WORKER", "0") == "1"
+CLONE_MAX_PER_USER = 3
+CLONE_MAX_TOTAL = 10
+CLONE_KEY_FILE = os.getenv("CLONE_KEY_FILE", os.path.abspath(DB_NAME) + ".clone.key")
+clone_processes = {}
+clone_process_lock = threading.Lock()
 SPAM_MAX_MESSAGES = 6
 SPAM_WINDOW_SECONDS = 5
 SPAM_MUTE_SECONDS = 60
@@ -84,6 +96,15 @@ def setup_db():
         legacy_button_filter_cols = table_columns(conn, "button_filters")
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS clone_bots (
+                bot_id INTEGER PRIMARY KEY,
+                owner_id INTEGER NOT NULL,
+                username TEXT NOT NULL DEFAULT '',
+                token_encrypted TEXT NOT NULL,
+                db_path TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
             CREATE TABLE IF NOT EXISTS chats (
                 chat_id INTEGER PRIMARY KEY,
                 title TEXT NOT NULL DEFAULT '',
@@ -250,6 +271,226 @@ def set_setting(chat_id, key, value):
 
 
 # ============================================================
+# MEMBER BOT CLONING — ENCRYPTED TOKEN + SEPARATE WORKER DATABASES
+# ============================================================
+
+def get_clone_fernet():
+    key_path = os.path.abspath(CLONE_KEY_FILE)
+    os.makedirs(os.path.dirname(key_path) or ".", exist_ok=True)
+    if not os.path.exists(key_path):
+        key = Fernet.generate_key()
+        try:
+            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(key)
+        except FileExistsError:
+            pass
+    with open(key_path, "rb") as handle:
+        key = handle.read().strip()
+    return Fernet(key)
+
+
+def encrypt_clone_token(token):
+    return get_clone_fernet().encrypt(token.encode("utf-8")).decode("ascii")
+
+
+def decrypt_clone_token(encrypted):
+    return get_clone_fernet().decrypt(encrypted.encode("ascii")).decode("utf-8")
+
+
+def clone_record(bot_id):
+    with db() as conn:
+        return conn.execute("SELECT * FROM clone_bots WHERE bot_id=?", (bot_id,)).fetchone()
+
+
+def clone_records_for(user_id):
+    with db() as conn:
+        if user_id == OWNER_ID:
+            return conn.execute("SELECT * FROM clone_bots ORDER BY created_at DESC").fetchall()
+        return conn.execute(
+            "SELECT * FROM clone_bots WHERE owner_id=? ORDER BY created_at DESC",
+            (user_id,),
+        ).fetchall()
+
+
+def user_can_manage_clone(user_id, record):
+    return bool(record and (user_id == OWNER_ID or record["owner_id"] == user_id))
+
+
+def start_clone_worker(bot_id, token, db_path):
+    with clone_process_lock:
+        current = clone_processes.get(bot_id)
+        if current and current.poll() is None:
+            return True
+        env = os.environ.copy()
+        env["BOT_TOKEN"] = token
+        env["DB_NAME"] = os.path.abspath(db_path)
+        env["CLONE_WORKER"] = "1"
+        env.pop("CLONE_KEY_FILE", None)
+        script_path = os.path.abspath(__file__)
+        process = subprocess.Popen(
+            [sys.executable, script_path],
+            cwd=os.path.dirname(script_path),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+        clone_processes[bot_id] = process
+    return True
+
+
+def stop_clone_worker(bot_id):
+    with clone_process_lock:
+        process = clone_processes.pop(bot_id, None)
+    if not process or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=8)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=3)
+
+
+def recover_clone_workers():
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT bot_id, token_encrypted, db_path FROM clone_bots WHERE active=1"
+        ).fetchall()
+    for row in rows:
+        try:
+            token = decrypt_clone_token(row["token_encrypted"])
+            start_clone_worker(row["bot_id"], token, row["db_path"])
+        except (InvalidToken, OSError, ValueError) as exc:
+            logger.error("Could not recover clone worker %s: %s", row["bot_id"], type(exc).__name__)
+
+
+def clone_worker_monitor():
+    while True:
+        time.sleep(25)
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT bot_id, token_encrypted, db_path FROM clone_bots WHERE active=1"
+            ).fetchall()
+        for row in rows:
+            process = clone_processes.get(row["bot_id"])
+            if process is None or process.poll() is not None:
+                try:
+                    token = decrypt_clone_token(row["token_encrypted"])
+                    start_clone_worker(row["bot_id"], token, row["db_path"])
+                except (InvalidToken, OSError, ValueError) as exc:
+                    logger.error("Clone worker restart failed for %s: %s", row["bot_id"], type(exc).__name__)
+
+
+def start_clone_supervisor():
+    if CLONE_WORKER:
+        return
+    recover_clone_workers()
+    threading.Thread(target=clone_worker_monitor, daemon=True, name="clone-worker-monitor").start()
+
+
+def clone_list_keyboard(user_id):
+    rows = []
+    for record in clone_records_for(user_id):
+        label = ("@" + record["username"]) if record["username"] else str(record["bot_id"])
+        status = "🟢" if record["active"] else "🔴"
+        rows.append([
+            InlineKeyboardButton(f"{status} {label}", callback_data=f"clone:info:{record['bot_id']}"),
+        ])
+    rows.append([InlineKeyboardButton("➕ Create My Bot", callback_data="clone:create")])
+    rows.append([InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")])
+    return InlineKeyboardMarkup(rows)
+
+
+def clone_manage_keyboard(bot_id):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔄 Restart Bot", callback_data=f"clone:restart:{bot_id}")],
+        [InlineKeyboardButton("🗑 Delete Bot", callback_data=f"clone:delete_ask:{bot_id}")],
+        [InlineKeyboardButton("🔙 My Bots", callback_data="clone:list")],
+    ])
+
+
+async def clone_callback(update, context):
+    query = update.callback_query
+    user_id = query.from_user.id
+    data = query.data
+    await query.answer()
+
+    if CLONE_WORKER:
+        await query.edit_message_text("Clone management is available from the main Teach Guru Filter Bot.")
+        return
+
+    if data == "clone:create":
+        context.user_data["clone_wait_token"] = True
+        await query.edit_message_text(
+            "🤖 Send your BotFather token in this private chat.\n\n"
+            "Never share this token in a group or with anyone else. The bot will verify it and store it encrypted.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="clone:cancel")]]),
+        )
+        return
+
+    if data == "clone:cancel":
+        context.user_data.pop("clone_wait_token", None)
+        await query.edit_message_text("❌ Clone creation cancelled.", reply_markup=clone_list_keyboard(user_id))
+        return
+
+    if data == "clone:list":
+        await query.edit_message_text("🤖 YOUR BOTS\nChoose a bot to manage:", reply_markup=clone_list_keyboard(user_id))
+        return
+
+    parts = data.split(":")
+    if len(parts) < 3 or not parts[-1].isdigit():
+        await query.edit_message_text("Invalid bot selection.")
+        return
+    bot_id = int(parts[-1])
+    record = clone_record(bot_id)
+    if not user_can_manage_clone(user_id, record):
+        await query.edit_message_text("❌ You cannot manage this bot.")
+        return
+
+    action = parts[1]
+    if action == "info":
+        state = "Active" if record["active"] else "Stopped"
+        await query.edit_message_text(
+            f"🤖 @{record['username']}\nBot ID: {bot_id}\nOwner ID: {record['owner_id']}\nStatus: {state}",
+            reply_markup=clone_manage_keyboard(bot_id),
+        )
+    elif action == "restart":
+        try:
+            token = decrypt_clone_token(record["token_encrypted"])
+            stop_clone_worker(bot_id)
+            start_clone_worker(bot_id, token, record["db_path"])
+            with db() as conn:
+                conn.execute("UPDATE clone_bots SET active=1 WHERE bot_id=?", (bot_id,))
+            await query.edit_message_text("✅ Clone restart requested.", reply_markup=clone_manage_keyboard(bot_id))
+        except (InvalidToken, OSError, ValueError) as exc:
+            logger.error("Clone restart failed for %s: %s", bot_id, type(exc).__name__)
+            await query.edit_message_text("❌ Could not restart this clone. Check the hosting logs.")
+    elif action == "delete_ask":
+        await query.edit_message_text(
+            f"⚠️ Delete @{record['username']}? Its separate filter database will also be deleted.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🗑 Confirm Delete", callback_data=f"clone:delete_confirm:{bot_id}")],
+                [InlineKeyboardButton("Cancel", callback_data=f"clone:info:{bot_id}")],
+            ]),
+        )
+    elif action == "delete_confirm":
+        stop_clone_worker(bot_id)
+        with db() as conn:
+            conn.execute("DELETE FROM clone_bots WHERE bot_id=?", (bot_id,))
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                os.remove(record["db_path"] + suffix)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logger.warning("Could not remove clone database file for %s", bot_id)
+        await query.edit_message_text("✅ Clone bot and its database deleted.", reply_markup=clone_list_keyboard(user_id))
+
+
+# ============================================================
 # CHAT, USER SELECTION & PERMISSION HELPERS
 # ============================================================
 
@@ -371,12 +612,19 @@ async def track_group_message(update, context):
 
 def main_keyboard(bot_username=""):
     add_url = f"https://t.me/{bot_username}?startgroup=true" if bot_username else "https://t.me/"
-    return InlineKeyboardMarkup([
+    rows = [
         [InlineKeyboardButton("➕ Add me to a Group", url=add_url)],
         [InlineKeyboardButton("👥 Select Group", callback_data="menu:groups"),
          InlineKeyboardButton("📢 Select Channel", callback_data="menu:channels")],
-        [InlineKeyboardButton("📖 Help & Guide", callback_data="menu:help")],
-    ])
+    ]
+    if not CLONE_WORKER:
+        rows.extend([
+            [InlineKeyboardButton("🤖 Create My Bot", callback_data="clone:create")],
+            [InlineKeyboardButton("⚙️ Manage My Bots", callback_data="clone:list")],
+            [InlineKeyboardButton("📋 My Bots", callback_data="clone:list")],
+        ])
+    rows.append([InlineKeyboardButton("📖 Help & Guide", callback_data="menu:help")])
+    return InlineKeyboardMarkup(rows)
 
 
 def dashboard_keyboard():
@@ -2007,6 +2255,81 @@ async def conversation_input(update, context):
     chat = update.effective_chat
     if not message or not user or not chat or chat.type != ChatType.PRIVATE:
         return
+    if context.user_data.get("clone_wait_token"):
+        token = (message.text or "").strip()
+        if not token:
+            await message.reply_text("Send a valid BotFather token, or press Cancel.")
+            return
+        try:
+            await message.delete()
+        except TelegramError:
+            pass
+        if not re.fullmatch(r"[0-9]{5,15}:[A-Za-z0-9_-]{20,}", token):
+            await message.reply_text("❌ Token format is invalid. Send the BotFather token again, or use Cancel.")
+            return
+        candidate = Bot(token=token)
+        try:
+            await candidate.initialize()
+            bot_info = await candidate.get_me()
+        except TelegramError:
+            context.user_data.pop("clone_wait_token", None)
+            await message.reply_text("❌ Telegram rejected this token. Generate a new token with @BotFather and try again.")
+            return
+        finally:
+            try:
+                await candidate.shutdown()
+            except Exception:
+                pass
+
+        if bot_info.id == context.bot.id:
+            context.user_data.pop("clone_wait_token", None)
+            await message.reply_text("❌ This is the main Teach Guru Filter Bot token. Use a different bot token.")
+            return
+
+        with db() as conn:
+            duplicate = conn.execute("SELECT bot_id FROM clone_bots WHERE bot_id=?", (bot_info.id,)).fetchone()
+            user_count = conn.execute("SELECT COUNT(*) AS n FROM clone_bots WHERE owner_id=?", (user.id,)).fetchone()["n"]
+            total_count = conn.execute("SELECT COUNT(*) AS n FROM clone_bots").fetchone()["n"]
+        if duplicate:
+            context.user_data.pop("clone_wait_token", None)
+            await message.reply_text("⚠️ This bot is already connected to the clone manager.")
+            return
+        if user_count >= CLONE_MAX_PER_USER or total_count >= CLONE_MAX_TOTAL:
+            context.user_data.pop("clone_wait_token", None)
+            await message.reply_text(
+                f"❌ Clone limit reached. Maximum: {CLONE_MAX_PER_USER} per user and {CLONE_MAX_TOTAL} bots overall."
+            )
+            return
+
+        clone_db_path = os.path.join(
+            os.path.dirname(os.path.abspath(DB_NAME)),
+            f"teach_guru_clone_{bot_info.id}.db",
+        )
+        try:
+            encrypted = encrypt_clone_token(token)
+            with db() as conn:
+                conn.execute(
+                    "INSERT INTO clone_bots(bot_id,owner_id,username,token_encrypted,db_path,active) VALUES(?,?,?,?,?,1)",
+                    (bot_info.id, user.id, bot_info.username or "", encrypted, clone_db_path),
+                )
+            start_clone_worker(bot_info.id, token, clone_db_path)
+        except Exception as exc:
+            with db() as conn:
+                conn.execute("DELETE FROM clone_bots WHERE bot_id=?", (bot_info.id,))
+            logger.error("Clone creation failed for %s: %s", bot_info.id, type(exc).__name__)
+            context.user_data.pop("clone_wait_token", None)
+            await message.reply_text("❌ Clone could not be started. Check hosting resources and logs.")
+            return
+
+        context.user_data.pop("clone_wait_token", None)
+        await message.reply_text(
+            f"✅ Your bot @{bot_info.username} has been added.\n"
+            "It is starting with the full Teach Guru Filter Bot features and a separate database.\n\n"
+            "Use /start in your new bot, then add it to your group as an administrator.",
+            reply_markup=clone_list_keyboard(user.id),
+        )
+        return
+
     state = context.user_data.get("v7_state")
     if state:
         kind = state.get("kind")
@@ -2220,6 +2543,7 @@ def register_handlers(application):
         application.add_handler(CommandHandler(command, callback))
 
     # Callback routing
+    application.add_handler(CallbackQueryHandler(clone_callback, pattern=r"^clone:"))
     application.add_handler(CallbackQueryHandler(choose_chat_callback, pattern=r"^selectchat:"))
     application.add_handler(CallbackQueryHandler(filter_action_callback, pattern=r"^action:"))
     application.add_handler(CallbackQueryHandler(setting_callback, pattern=r"^setting:"))
@@ -2255,7 +2579,9 @@ def main():
     setup_db()
     application = Application.builder().token(BOT_TOKEN).build()
     register_handlers(application)
-    logger.info("Teach Guru Filter Bot Version 7 is starting...")
+    if not CLONE_WORKER:
+        start_clone_supervisor()
+    logger.info("Teach Guru Filter Bot Version 9 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
