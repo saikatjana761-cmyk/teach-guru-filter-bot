@@ -78,6 +78,10 @@ def add_column(conn, table, column, declaration):
 def setup_db():
     """Create new V7 tables and add missing columns without deleting old data."""
     with db() as conn:
+        # Capture pre-migration columns so legacy values are copied only once.
+        legacy_settings_cols = table_columns(conn, "settings")
+        legacy_text_filter_cols = table_columns(conn, "text_filters")
+        legacy_button_filter_cols = table_columns(conn, "button_filters")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS chats (
@@ -199,6 +203,10 @@ def setup_db():
         add_column(conn, "welcome_buttons", "color", "TEXT DEFAULT 'transparent'")
         add_column(conn, "welcome_buttons", "row_number", "INTEGER DEFAULT 0")
         add_column(conn, "welcome_buttons", "icon_custom_emoji_id", "TEXT DEFAULT ''")
+        add_column(conn, "button_filter_buttons", "button_type", "TEXT NOT NULL DEFAULT 'link'")
+        add_column(conn, "button_filter_buttons", "button_data", "TEXT DEFAULT ''")
+        add_column(conn, "button_filter_buttons", "color", "TEXT DEFAULT 'transparent'")
+        add_column(conn, "button_filter_buttons", "row_number", "INTEGER DEFAULT 0")
         add_column(conn, "button_filter_buttons", "icon_custom_emoji_id", "TEXT DEFAULT ''")
 
         # Keep legacy welcome links working with the V7 button renderer.
@@ -206,17 +214,14 @@ def setup_db():
             "UPDATE welcome_buttons SET button_data=url WHERE COALESCE(button_data,'')='' AND COALESCE(url,'')<>''"
         )
 
-        # Migrate legacy welcome_enabled flag when present.
-        if "welcome_enabled" in table_columns(conn, "settings"):
+        # Migrate legacy columns only when their replacement column was first added.
+        if "welcome" not in legacy_settings_cols and "welcome_enabled" in legacy_settings_cols:
             conn.execute("UPDATE settings SET welcome = welcome_enabled")
 
-        # Copy legacy reply fields into the new compatible field.
-        text_cols = table_columns(conn, "text_filters")
-        if "reply" in text_cols:
-            conn.execute("UPDATE text_filters SET reply_text = COALESCE(NULLIF(reply_text, ''), reply, '')")
-        button_cols = table_columns(conn, "button_filters")
-        if "reply" in button_cols:
-            conn.execute("UPDATE button_filters SET reply_text = COALESCE(NULLIF(reply_text, ''), reply, '')")
+        if "reply_text" not in legacy_text_filter_cols and "reply" in legacy_text_filter_cols:
+            conn.execute("UPDATE text_filters SET reply_text = COALESCE(reply, '')")
+        if "reply_text" not in legacy_button_filter_cols and "reply" in legacy_button_filter_cols:
+            conn.execute("UPDATE button_filters SET reply_text = COALESCE(reply, '')")
 
         conn.execute(
             "INSERT OR IGNORE INTO start_config (id, message) VALUES (1, ?)",
@@ -388,7 +393,7 @@ def dashboard_keyboard():
     ])
 
 
-def chat_selection_keyboard(kind):
+async def chat_selection_keyboard(kind, user_id, context):
     rows = []
     for chat in available_chats():
         ctype = chat["chat_type"]
@@ -396,10 +401,13 @@ def chat_selection_keyboard(kind):
             continue
         if kind == "channel" and ctype != "channel":
             continue
+        # Only show chats where the requesting user is currently an admin.
+        if not await is_admin(context, chat["chat_id"], user_id):
+            continue
         title = (chat["title"] or str(chat["chat_id"]))[:45]
         rows.append([InlineKeyboardButton(f"📌 {title}", callback_data=f"selectchat:{chat['chat_id']}")])
     if not rows:
-        rows.append([InlineKeyboardButton("No chats found — add bot and make it admin", callback_data="menu:home")])
+        rows.append([InlineKeyboardButton("No chats found where you and the bot are admins", callback_data="menu:home")])
     rows.append([InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")])
     return InlineKeyboardMarkup(rows)
 
@@ -1351,9 +1359,11 @@ async def menu_callback(update, context):
             reply_markup=main_keyboard(bot.username),
         )
     elif query.data == "menu:groups":
-        await query.edit_message_text("👥 Select a Group:", reply_markup=chat_selection_keyboard("group"))
+        keyboard = await chat_selection_keyboard("group", query.from_user.id, context)
+        await query.edit_message_text("👥 Select a Group:", reply_markup=keyboard)
     elif query.data == "menu:channels":
-        await query.edit_message_text("📢 Select a Channel:", reply_markup=chat_selection_keyboard("channel"))
+        keyboard = await chat_selection_keyboard("channel", query.from_user.id, context)
+        await query.edit_message_text("📢 Select a Channel:", reply_markup=keyboard)
     elif query.data == "menu:help":
         await query.edit_message_text(HELP_TEXT, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")]]))
 
@@ -1416,7 +1426,51 @@ async def feature_callback(update, context):
             [InlineKeyboardButton("🔙 Dashboard", callback_data="menu:dashboard")],
         ]))
     elif feature == "personal":
-        await query.edit_message_text("⚙️ PERSONAL COMMANDS\n\n/setpersonal command | reply\n/delpersonal command\n/listpersonal", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back to Dashboard", callback_data="menu:dashboard")]]))
+        await query.edit_message_text(
+            "⚙️ PERSONAL COMMANDS\nManage commands saved only for your Telegram account. "
+            "Test them in this private chat.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("➕ Add Personal Command", callback_data="personal:add")],
+                [InlineKeyboardButton("📋 List Personal Commands", callback_data="personal:list")],
+                [InlineKeyboardButton("🗑 Delete Personal Command", callback_data="personal:delete")],
+                [InlineKeyboardButton("🔙 Back to Dashboard", callback_data="menu:dashboard")],
+            ]),
+        )
+
+
+async def personal_callback(update, context):
+    query = update.callback_query
+    await query.answer()
+    action = query.data.split(":", 1)[1]
+    user_id = query.from_user.id
+
+    if action == "add":
+        context.user_data["v7_state"] = {"kind": "personal_add"}
+        await query.edit_message_text(
+            "➕ Send the command and reply in this format:\n"
+            "command | reply message\nExample: hello | Hello there!",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="prompt:cancel")]]),
+        )
+    elif action == "delete":
+        context.user_data["v7_state"] = {"kind": "personal_delete"}
+        await query.edit_message_text(
+            "🗑 Send the personal command name to delete (with or without /).",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="prompt:cancel")]]),
+        )
+    elif action == "list":
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT command, reply FROM personal_commands WHERE user_id=? ORDER BY command",
+                (user_id,),
+            ).fetchall()
+        if rows:
+            body = "\n\n".join(f"/{row['command']} → {row['reply']}" for row in rows)
+        else:
+            body = "No personal commands saved yet."
+        await query.edit_message_text(
+            "📋 YOUR PERSONAL COMMANDS\n\n" + body,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data="feature:personal")]]),
+        )
 
 
 async def dashboard_callback(update, context):
@@ -1674,6 +1728,18 @@ async def button_builder_callback(update, context):
     query = update.callback_query
     await query.answer()
     data = query.data
+    if data not in ("bt_remove", "bt_cancel"):
+        wizard = context.user_data.get("v7_button")
+        chat_id = wizard.get("chat_id") if wizard else get_user_selection(query.from_user.id)
+        if (
+            not chat_id
+            or not await is_admin(context, chat_id, query.from_user.id)
+            or not await is_bot_admin(context, chat_id)
+        ):
+            context.user_data.pop("v7_button", None)
+            context.user_data.pop("v7_state", None)
+            await query.edit_message_text("❌ Admin access to the selected group/channel is required.")
+            return
     if data == "bt_remove":
         context.user_data.pop("v7_button", None)
         context.user_data.pop("v7_state", None)
@@ -1723,7 +1789,21 @@ async def button_builder_callback(update, context):
         table = "welcome_buttons" if target == "welcome" else "button_filter_buttons"
         chat_id = get_user_selection(query.from_user.id)
         with db() as conn:
+            button_row = conn.execute(
+                f"SELECT keyword FROM {table} WHERE id=? AND chat_id=?",
+                (button_id, chat_id),
+            ).fetchone()
             cur = conn.execute(f"DELETE FROM {table} WHERE id=? AND chat_id=?", (button_id, chat_id))
+            if target == "filter" and button_row:
+                remaining = conn.execute(
+                    "SELECT COUNT(*) AS n FROM button_filter_buttons WHERE chat_id=? AND keyword=?",
+                    (chat_id, button_row["keyword"]),
+                ).fetchone()["n"]
+                if remaining == 0:
+                    conn.execute(
+                        "DELETE FROM button_filters WHERE chat_id=? AND keyword=?",
+                        (chat_id, button_row["keyword"]),
+                    )
         await query.edit_message_text("✅ Button deleted." if cur.rowcount else "Button not found.")
         return
     if data == "bt_remove_keyboard":
@@ -1832,6 +1912,59 @@ async def conversation_input(update, context):
     if state:
         kind = state.get("kind")
         chat_id = state.get("chat_id")
+        if chat_id is not None:
+            if not await is_admin(context, chat_id, user.id):
+                context.user_data.pop("v7_state", None)
+                await message.reply_text("❌ Your admin permission for the selected group/channel is no longer valid.")
+                return
+            if not await is_bot_admin(context, chat_id):
+                context.user_data.pop("v7_state", None)
+                await message.reply_text("⚠️ The bot is no longer an administrator in the selected group/channel.")
+                return
+
+        if kind == "personal_add":
+            if not message.text or "|" not in message.text:
+                await message.reply_text("Use: command | reply message")
+                return
+            command, reply = [part.strip() for part in message.text.split("|", 1)]
+            command = command.lstrip("/").split()[0].lower() if command else ""
+            reserved = {
+                "start", "help", "guide", "panel", "cancel", "add", "del", "filters",
+                "addbutton", "delbutton", "listbuttons", "addmedia", "delmedia", "listmedia",
+                "auto", "stats", "welcome", "setwelcome", "showwelcome", "addwelcomebutton",
+                "delwelcomebuttons", "antispam", "setrules", "setpersonal", "delpersonal",
+                "listpersonal", "clone", "broadcast", "setstart", "addstartbutton",
+                "delstartbutton", "startbuttons", "movestartbutton",
+            }
+            if not re.fullmatch(r"[a-z0-9_]{2,32}", command) or not reply or command in reserved:
+                await message.reply_text("Invalid command, empty reply, or command name is already used by the bot.")
+                return
+            with db() as conn:
+                conn.execute(
+                    "INSERT INTO personal_commands(user_id,command,reply) VALUES(?,?,?) "
+                    "ON CONFLICT(user_id,command) DO UPDATE SET reply=excluded.reply",
+                    (user.id, command, reply),
+                )
+            context.user_data.pop("v7_state", None)
+            await message.reply_text(
+                f"✅ Personal command /{command} saved. Test it by sending /{command} here."
+            )
+            return
+
+        if kind == "personal_delete":
+            command = message.text.strip().lstrip("/").split()[0].lower() if message.text else ""
+            if not re.fullmatch(r"[a-z0-9_]{2,32}", command):
+                await message.reply_text("Send a valid command name.")
+                return
+            with db() as conn:
+                cur = conn.execute(
+                    "DELETE FROM personal_commands WHERE user_id=? AND command=?",
+                    (user.id, command),
+                )
+            context.user_data.pop("v7_state", None)
+            await message.reply_text("✅ Personal command deleted." if cur.rowcount else "Command not found.")
+            return
+
         if kind == "welcome_text":
             if not message.text:
                 await message.reply_text("Please send the welcome text.")
@@ -1894,6 +2027,15 @@ async def conversation_input(update, context):
     # Button builder wizard stages.
     wizard = context.user_data.get("v7_button")
     if wizard:
+        wizard_chat_id = wizard.get("chat_id")
+        if (
+            not wizard_chat_id
+            or not await is_admin(context, wizard_chat_id, user.id)
+            or not await is_bot_admin(context, wizard_chat_id)
+        ):
+            context.user_data.pop("v7_button", None)
+            await message.reply_text("❌ Button setup stopped: admin access to the selected group/channel is required.")
+            return
         stage = wizard.get("stage")
         values = wizard["values"]
         if stage == "name":
@@ -1994,6 +2136,7 @@ def register_handlers(application):
     application.add_handler(CallbackQueryHandler(button_action_callback, pattern=r"^(wb|fb):"))
     application.add_handler(CallbackQueryHandler(prompt_callback, pattern=r"^(prompt:|bt_remove$)"))
     application.add_handler(CallbackQueryHandler(antispam_callback, pattern=r"^antispam:"))
+    application.add_handler(CallbackQueryHandler(personal_callback, pattern=r"^personal:"))
     application.add_handler(CallbackQueryHandler(dashboard_callback, pattern=r"^menu:dashboard$"))
     application.add_handler(CallbackQueryHandler(feature_callback, pattern=r"^feature:"))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
