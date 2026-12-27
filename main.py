@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 9 - MEMBER BOT CLONING + VERSION 8 FILTER PREVIEW
+# VERSION 10 - SEPARATE BUTTON FILTER KEYWORD + REPLY STEPS
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -1852,8 +1852,11 @@ async def filter_action_callback(update, context):
         await query.edit_message_text((body or "No filters found."), reply_markup=filter_menu_keyboard(kind))
         return
     if action == "add" and kind == "button":
-        context.user_data["v7_state"] = {"kind": "button_filter_intro", "chat_id": chat_id}
-        await query.edit_message_text("Send filter keyword and reply in this format:\nkeyword | reply message\nThen the Button Type Builder will open.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel")]]))
+        context.user_data["v7_state"] = {"kind": "button_filter_keyword", "chat_id": chat_id}
+        await query.edit_message_text(
+            "Step 1/2 — Send the filter keyword.\nExample: hello",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel")]]),
+        )
         return
     if action == "manage" and kind == "button":
         with db() as conn:
@@ -2424,17 +2427,29 @@ async def conversation_input(update, context):
             context.user_data.pop("v7_state", None)
             await message.reply_text("✅ Welcome buttons saved.", reply_markup=welcome_editor_keyboard(chat_id))
             return
-        if kind == "button_filter_intro":
-            if not message.text or "|" not in message.text:
-                await message.reply_text("Use: keyword | reply message")
-                return
-            keyword, reply = [p.strip() for p in message.text.split("|", 1)]
+        if kind == "button_filter_keyword":
+            keyword = message.text.strip() if message.text else ""
             if not keyword:
-                await message.reply_text("Keyword is required.")
+                await message.reply_text("Keyword cannot be empty. Send the keyword first.")
                 return
+            state["kind"] = "button_filter_reply"
+            state["keyword"] = keyword.lower()
+            await message.reply_text(
+                "Step 2/2 — Now send the reply message for this keyword."
+            )
+            return
+        if kind == "button_filter_reply":
+            reply_text = message.text.strip() if message.text else ""
+            if not reply_text:
+                await message.reply_text("Reply message cannot be empty. Send the reply message.")
+                return
+            keyword = state.get("keyword", "").strip().lower()
             context.user_data.pop("v7_state", None)
-            start_button_wizard(context, "filter", chat_id, keyword.lower(), reply)
-            await message.reply_text("Choose the button type:", reply_markup=button_type_keyboard("filter"))
+            start_button_wizard(context, "filter", chat_id, keyword, reply_text)
+            await message.reply_text(
+                "✅ Keyword and reply message received.\n\nChoose the button type:",
+                reply_markup=button_type_keyboard("filter"),
+            )
             return
         if kind == "group_rules":
             if not message.text:
