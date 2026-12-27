@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 10 - SEPARATE BUTTON FILTER KEYWORD + REPLY STEPS
+# VERSION 11 - ROBUST ADMIN VERIFICATION + DIAGNOSTIC LOGGING
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -541,21 +541,76 @@ def is_owner(update):
 
 
 async def is_admin(context, chat_id, user_id):
+    """Verify a human administrator, with a second Telegram API route as fallback."""
     if user_id == OWNER_ID:
         return True
+
+    admin_statuses = ("administrator", "creator", "owner")
     try:
         member = await context.bot.get_chat_member(chat_id, user_id)
-        return member.status in ("administrator", "creator", "owner")
-    except TelegramError:
-        # Telegram cannot identify an anonymous administrator as the sender.
-        return False
+        status = str(member.status).lower()
+        if status in admin_statuses:
+            return True
+        logger.info(
+            "Admin check: user %s is not an admin in chat %s (status=%s)",
+            user_id, chat_id, status
+        )
+        # Fall through to the administrators-list check in case the direct
+        # membership response is stale or inconsistent.
+    except TelegramError as exc:
+        logger.warning(
+            "get_chat_member failed during user admin check (chat_id=%s, user_id=%s): %s",
+            chat_id, user_id, exc
+        )
+    except Exception:
+        logger.exception(
+            "Unexpected user admin-check error (chat_id=%s, user_id=%s)",
+            chat_id, user_id
+        )
+
+    try:
+        administrators = await context.bot.get_chat_administrators(chat_id)
+        for administrator in administrators:
+            status = str(administrator.status).lower()
+            if administrator.user.id == user_id and status in admin_statuses:
+                logger.info(
+                    "Admin check fallback succeeded (chat_id=%s, user_id=%s, status=%s)",
+                    chat_id, user_id, status
+                )
+                return True
+        logger.info(
+            "Admin check fallback: user %s not found among admins in chat %s",
+            user_id, chat_id
+        )
+    except TelegramError as exc:
+        logger.warning(
+            "get_chat_administrators failed during user admin check (chat_id=%s, user_id=%s): %s",
+            chat_id, user_id, exc
+        )
+    except Exception:
+        logger.exception(
+            "Unexpected admin-list check error (chat_id=%s, user_id=%s)",
+            chat_id, user_id
+        )
+    return False
 
 
 async def is_bot_admin(context, chat_id):
     try:
         member = await context.bot.get_chat_member(chat_id, context.bot.id)
-        return member.status in ("administrator", "creator", "owner")
-    except TelegramError:
+        status = str(member.status).lower()
+        return status in ("administrator", "creator", "owner")
+    except TelegramError as exc:
+        logger.warning(
+            "Bot admin check failed (chat_id=%s, bot_id=%s): %s",
+            chat_id, context.bot.id, exc
+        )
+        return False
+    except Exception:
+        logger.exception(
+            "Unexpected bot admin-check error (chat_id=%s, bot_id=%s)",
+            chat_id, context.bot.id
+        )
         return False
 
 
@@ -564,16 +619,31 @@ async def check_managed_admin(update, context):
     message = update.effective_message
     if not user or not message:
         return None
-    chat_id = get_managed_chat(update, context)
+
+    # When the command is sent inside a group/channel, always verify against
+    # that exact chat instead of relying on the user's previously selected chat.
+    chat = update.effective_chat
+    if chat and chat.type in (ChatType.GROUP, ChatType.SUPERGROUP, ChatType.CHANNEL):
+        chat_id = chat.id
+    else:
+        chat_id = get_user_selection(user.id)
+
     if not chat_id:
         await message.reply_text("⚠️ আগে /start থেকে একটি Group বা Channel নির্বাচন করো।")
         return None
+
     if not await is_admin(context, chat_id, user.id):
+        logger.warning(
+            "Management command denied: user_id=%s chat_id=%s command=%s",
+            user.id, chat_id, message.text
+        )
         await message.reply_text("❌ এই Group/Channel-এর Admin permission পাওয়া যায়নি।")
         return None
+
     if not await is_bot_admin(context, chat_id):
         await message.reply_text("⚠️ আগে Bot-কে Group/Channel-এর Administrator করো।")
         return None
+
     return chat_id
 
 
