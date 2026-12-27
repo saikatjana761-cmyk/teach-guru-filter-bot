@@ -1,7 +1,7 @@
 
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 5 - PART 1/15
+# VERSION 6 - DATABASE & CORE REPAIRS
 # IMPORTS, CONFIGURATION & DATABASE
 # ============================================================
 
@@ -13,6 +13,7 @@ import asyncio
 
 from collections import defaultdict, deque
 from time import monotonic
+from datetime import datetime, timedelta, timezone
 
 from telegram import (
     Update,
@@ -222,25 +223,6 @@ def setup_db():
             position INTEGER DEFAULT 0
         );
 
-        CREATE TABLE IF NOT EXISTS user_selection (
-            user_id INTEGER PRIMARY KEY,
-            chat_id INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS chats (
-            chat_id INTEGER PRIMARY KEY,
-            title TEXT,
-            chat_type TEXT,
-            bot_is_admin INTEGER DEFAULT 0
-        );
-
-        CREATE TABLE IF NOT EXISTS settings (
-            chat_id INTEGER PRIMARY KEY,
-            auto_filter INTEGER DEFAULT 1,
-            antispam INTEGER DEFAULT 0,
-            welcome INTEGER DEFAULT 1,
-            approval_mode INTEGER DEFAULT 0
-        );
         """)
 
         conn.execute(
@@ -393,7 +375,7 @@ def get_user_selection(user_id):
 
     return row["chat_id"] if row else None
     # ==========================================
-# VERSION 5 - PART 3/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 3/15
 # OWNER & ADMIN MANAGEMENT
 # ==========================================
 
@@ -585,7 +567,7 @@ def get_available_chats():
 
     return rows
     # ==========================================
-# VERSION 5 - PART 4/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 4/15
 # MAIN MENU & CHAT SELECTION
 # ==========================================
 
@@ -752,7 +734,7 @@ async def show_group_dashboard(
         reply_markup=dashboard_keyboard()
     )
     # ==========================================
-# VERSION 5 - PART 5/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 5/15
 # START COMMAND & MENU CALLBACK
 # ==========================================
 
@@ -891,17 +873,11 @@ async def choose_chat_callback(update, context):
         chat_id,
         user_id
     ):
-        await query.answer(
-            "You are not an admin of this chat.",
-            show_alert=True
-        )
+        await query.edit_message_text("You are not an admin of this chat.")
         return
 
     if not await is_bot_admin(context, chat_id):
-        await query.answer(
-            "Bot must be an administrator first.",
-            show_alert=True
-        )
+        await query.edit_message_text("Bot must be an administrator first.")
         return
 
     set_user_selection(user_id, chat_id)
@@ -912,7 +888,7 @@ async def choose_chat_callback(update, context):
         chat_id
     )
     # ==========================================
-# VERSION 5 - PART 6/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 6/15
 # FEATURE MENUS & SUBMENUS
 # ==========================================
 
@@ -975,17 +951,11 @@ async def feature_callback(update, context):
         return
 
     if not await is_admin(context, chat_id, user_id):
-        await query.answer(
-            "❌ You are not an admin of this group.",
-            show_alert=True
-        )
+        await query.edit_message_text("❌ You are not an admin of this group.")
         return
 
     if not await is_bot_admin(context, chat_id):
-        await query.answer(
-            "⚠️ Bot must be an administrator.",
-            show_alert=True
-        )
+        await query.edit_message_text("⚠️ Bot must be an administrator.")
         return
 
     feature = data.split(":", 1)[1]
@@ -1149,10 +1119,7 @@ async def feature_callback(update, context):
         )
         return
 
-    await query.answer(
-        "Unknown feature.",
-        show_alert=True
-    )
+    await query.edit_message_text("Unknown feature.")
 
 
 # ==========================================
@@ -1175,10 +1142,7 @@ async def dashboard_callback(update, context):
         return
 
     if not await is_admin(context, chat_id, user_id):
-        await query.answer(
-            "❌ Admin access required.",
-            show_alert=True
-        )
+        await query.edit_message_text("❌ Admin access required.")
         return
 
     await show_group_dashboard(
@@ -1187,7 +1151,7 @@ async def dashboard_callback(update, context):
         chat_id
     )
     # ==========================================
-# VERSION 5 - PART 7/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 7/15
 # TEXT FILTER SYSTEM
 # ==========================================
 
@@ -1368,7 +1332,7 @@ async def send_text_filter_list(query, chat_id):
         reply_markup=filter_menu_keyboard("text")
     )
     # ==========================================
-# VERSION 5 - PART 8/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 8/15
 # BUTTON FILTER SYSTEM
 # ==========================================
 
@@ -1570,7 +1534,7 @@ async def send_button_filter_list(query, chat_id):
         reply_markup=filter_menu_keyboard("button")
     )
     # ==========================================
-# VERSION 5 - PART 9/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 9/15
 # MEDIA FILTER SYSTEM
 # ==========================================
 
@@ -1789,7 +1753,7 @@ async def send_media_filter_list(query, chat_id):
         reply_markup=filter_menu_keyboard("media")
     )
     # ==========================================
-# VERSION 5 - PART 10/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 10/15
 # AUTO FILTER SYSTEM
 # ==========================================
 
@@ -1964,7 +1928,7 @@ async def auto_command(update, context):
             "❌ Use:\n/auto on\n/auto off"
         )
         # ==========================================
-# VERSION 5 - PART 11/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 11/15
 # WELCOME SYSTEM
 # ==========================================
 
@@ -2263,7 +2227,7 @@ async def new_member_welcome(update, context):
             )
         )
         # ==========================================
-# VERSION 5 - PART 12/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 12/15
 # ANTI-SPAM SYSTEM
 # ==========================================
 
@@ -2363,7 +2327,7 @@ async def antispam_handler(update, context):
         return
 
     try:
-        mute_until = int(now) + SPAM_MUTE_SECONDS
+        mute_until = datetime.now(timezone.utc) + timedelta(seconds=SPAM_MUTE_SECONDS)
 
         await context.bot.restrict_chat_member(
             chat_id=chat.id,
@@ -2389,7 +2353,7 @@ async def antispam_handler(update, context):
             error
         )
         # ==========================================
-# VERSION 5 - PART 13/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 13/15
 # CLONE & STATISTICS SYSTEM
 # ==========================================
 
@@ -2633,7 +2597,7 @@ async def panel_command(update, context):
         reply_markup=dashboard_keyboard()
     )
     # ==========================================
-# VERSION 5 - PART 14/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 14/15
 # HELP, START SETTINGS & BROADCAST
 # ==========================================
 
@@ -2945,7 +2909,7 @@ async def broadcast_command(update, context):
         f"❌ Failed: {failed}"
     )
     # ==========================================
-# VERSION 5 - PART 15/15
+# VERSION 6 - REPAIRED FROM VERSION 5 - PART 15/15
 # FINAL DATABASE, CALLBACKS & BOT STARTUP
 # ==========================================
 
@@ -2955,15 +2919,18 @@ async def broadcast_command(update, context):
 # ==========================================
 
 def ensure_schema():
-
+    """
+    Safe additive migration for databases created by earlier Version 5 builds.
+    Existing data is preserved. Missing columns are added and old reply fields
+    are copied into the column names used by the handlers.
+    """
     with db() as conn:
-
         conn.executescript("""
         CREATE TABLE IF NOT EXISTS text_filters (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             chat_id INTEGER NOT NULL,
             keyword TEXT NOT NULL,
-            reply_text TEXT NOT NULL,
+            reply_text TEXT,
             UNIQUE(chat_id, keyword)
         );
 
@@ -2971,9 +2938,9 @@ def ensure_schema():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             chat_id INTEGER NOT NULL,
             keyword TEXT NOT NULL,
-            reply_text TEXT NOT NULL,
-            button_text TEXT NOT NULL,
-            button_url TEXT NOT NULL,
+            reply_text TEXT,
+            button_text TEXT NOT NULL DEFAULT '',
+            button_url TEXT NOT NULL DEFAULT '',
             UNIQUE(chat_id, keyword)
         );
 
@@ -2983,6 +2950,7 @@ def ensure_schema():
             keyword TEXT NOT NULL,
             media_type TEXT NOT NULL,
             file_id TEXT NOT NULL,
+            caption TEXT DEFAULT '',
             UNIQUE(chat_id, keyword)
         );
 
@@ -2999,7 +2967,7 @@ def ensure_schema():
         );
 
         CREATE TABLE IF NOT EXISTS start_config (
-            id INTEGER PRIMARY KEY,
+            id INTEGER PRIMARY KEY CHECK (id = 1),
             message TEXT NOT NULL
         );
 
@@ -3017,8 +2985,9 @@ def ensure_schema():
 
         CREATE TABLE IF NOT EXISTS chats (
             chat_id INTEGER PRIMARY KEY,
-            title TEXT,
-            chat_type TEXT,
+            title TEXT DEFAULT '',
+            chat_type TEXT DEFAULT '',
+            added_by INTEGER DEFAULT 0,
             bot_is_admin INTEGER DEFAULT 0
         );
 
@@ -3029,6 +2998,94 @@ def ensure_schema():
             welcome INTEGER DEFAULT 1,
             approval_mode INTEGER DEFAULT 0
         );
+        """)
+
+        def columns(table):
+            return {
+                row["name"]
+                for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+
+        def add_column(table, name, declaration):
+            if name not in columns(table):
+                conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"
+                )
+
+        # Earlier V5 tables used a NOT NULL `reply` column. Merely adding
+        # `reply_text` is not enough: old NOT NULL constraints would still
+        # reject inserts made by the current handlers. Rebuild those tables.
+        text_cols = columns("text_filters")
+        if "reply" in text_cols:
+            conn.execute("ALTER TABLE text_filters RENAME TO text_filters_v5_old")
+            conn.execute("""
+                CREATE TABLE text_filters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    keyword TEXT NOT NULL,
+                    reply_text TEXT NOT NULL,
+                    UNIQUE(chat_id, keyword)
+                )
+            """)
+            old_cols = columns("text_filters_v5_old")
+            reply_col = "reply_text" if "reply_text" in old_cols else "reply"
+            conn.execute(f"""
+                INSERT OR REPLACE INTO text_filters (id, chat_id, keyword, reply_text)
+                SELECT id, chat_id, keyword, COALESCE({reply_col}, '')
+                FROM text_filters_v5_old
+            """)
+            conn.execute("DROP TABLE text_filters_v5_old")
+        else:
+            add_column("text_filters", "reply_text", "TEXT NOT NULL DEFAULT ''")
+
+        button_cols = columns("button_filters")
+        if "reply" in button_cols:
+            conn.execute("ALTER TABLE button_filters RENAME TO button_filters_v5_old")
+            conn.execute("""
+                CREATE TABLE button_filters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    keyword TEXT NOT NULL,
+                    reply_text TEXT NOT NULL,
+                    button_text TEXT NOT NULL,
+                    button_url TEXT NOT NULL,
+                    UNIQUE(chat_id, keyword)
+                )
+            """)
+            old_cols = columns("button_filters_v5_old")
+            reply_col = "reply_text" if "reply_text" in old_cols else "reply"
+            conn.execute(f"""
+                INSERT OR REPLACE INTO button_filters
+                    (id, chat_id, keyword, reply_text, button_text, button_url)
+                SELECT id, chat_id, keyword, COALESCE({reply_col}, ''),
+                       COALESCE(button_text, ''), COALESCE(button_url, '')
+                FROM button_filters_v5_old
+            """)
+            conn.execute("DROP TABLE button_filters_v5_old")
+        else:
+            add_column("button_filters", "reply_text", "TEXT NOT NULL DEFAULT ''")
+            add_column("button_filters", "button_text", "TEXT NOT NULL DEFAULT ''")
+            add_column("button_filters", "button_url", "TEXT NOT NULL DEFAULT ''")
+
+        # Existing V5 chats/settings tables were created without these fields.
+        add_column("chats", "bot_is_admin", "INTEGER DEFAULT 0")
+        add_column("chats", "added_by", "INTEGER DEFAULT 0")
+        add_column("settings", "auto_filter", "INTEGER DEFAULT 1")
+        add_column("settings", "antispam", "INTEGER DEFAULT 0")
+        add_column("settings", "welcome", "INTEGER DEFAULT 1")
+        add_column("settings", "approval_mode", "INTEGER DEFAULT 0")
+
+        # Preserve the old welcome flag when migrating.
+        settings_columns = columns("settings")
+        if "welcome_enabled" in settings_columns:
+            conn.execute("""
+                UPDATE settings
+                SET welcome = welcome_enabled
+            """)
+
+        conn.execute("""
+            INSERT OR IGNORE INTO start_config (id, message)
+            VALUES (1, 'Welcome to Teach Guru Filter Bot!\\nSelect a group or channel to manage.')
         """)
 
 
@@ -3059,17 +3116,11 @@ async def filter_action_callback(update, context):
         return
 
     if not await is_admin(context, chat_id, user_id):
-        await query.answer(
-            "Admin access required.",
-            show_alert=True
-        )
+        await query.edit_message_text("Admin access required.")
         return
 
     if not await is_bot_admin(context, chat_id):
-        await query.answer(
-            "Bot must be an administrator.",
-            show_alert=True
-        )
+        await query.edit_message_text("Bot must be an administrator.")
         return
 
     commands = {
@@ -3144,10 +3195,7 @@ async def setting_callback(update, context):
         return
 
     if not await is_admin(context, chat_id, user_id):
-        await query.answer(
-            "Admin access required.",
-            show_alert=True
-        )
+        await query.edit_message_text("Admin access required.")
         return
 
     if query.data == "setting:stats":
@@ -3215,10 +3263,7 @@ async def welcome_callback(update, context):
         return
 
     if not await is_admin(context, chat_id, user_id):
-        await query.answer(
-            "Admin access required.",
-            show_alert=True
-        )
+        await query.edit_message_text("Admin access required.")
         return
 
     action = query.data.split(":")[1]
@@ -3292,10 +3337,7 @@ async def antispam_callback(update, context):
         return
 
     if not await is_admin(context, chat_id, user_id):
-        await query.answer(
-            "Admin access required.",
-            show_alert=True
-        )
+        await query.edit_message_text("Admin access required.")
         return
 
     action = query.data.split(":")[1]
