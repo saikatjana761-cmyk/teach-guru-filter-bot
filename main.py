@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 13 - FIXED MASTER FILTER GROUP CHAT ID
+# VERSION 14 - MULTI-KEYWORD FILTER ALIASES AND SLASH COMMANDS
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -142,6 +142,13 @@ def setup_db():
                 button_text TEXT NOT NULL DEFAULT '',
                 button_url TEXT NOT NULL DEFAULT '',
                 UNIQUE(chat_id, keyword)
+            );
+            CREATE TABLE IF NOT EXISTS button_filter_aliases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                alias TEXT NOT NULL,
+                keyword TEXT NOT NULL,
+                UNIQUE(chat_id, alias)
             );
             CREATE TABLE IF NOT EXISTS button_filter_buttons (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1220,6 +1227,7 @@ async def finish_button_wizard(update, context, color):
             insert_custom_button(conn, "welcome_buttons", chat_id, values["name"], values["type"], values.get("data", ""), color, row["n"] + 1, emoji_id=values.get("emoji_id", ""))
         else:
             keyword = wizard["keyword"]
+            aliases = wizard.get("aliases", [keyword])
             cols = table_columns(conn, "button_filters")
             if "reply" in cols:
                 conn.execute(
@@ -1241,6 +1249,10 @@ async def finish_button_wizard(update, context, color):
                      values["name"] if values["type"] == "link" else "",
                      values.get("data", "") if values["type"] == "link" else ""),
                 )
+            conn.execute("DELETE FROM button_filter_aliases WHERE chat_id=? AND keyword=?", (chat_id, keyword))
+            for alias in aliases:
+                if alias != keyword:
+                    conn.execute("INSERT OR REPLACE INTO button_filter_aliases(chat_id,alias,keyword) VALUES(?,?,?)", (chat_id, alias, keyword))
             row = conn.execute("SELECT COALESCE(MAX(row_number),-1) n FROM button_filter_buttons WHERE chat_id=? AND keyword=?", (chat_id, keyword)).fetchone()
             insert_custom_button(conn, "button_filter_buttons", chat_id, values["name"], values["type"], values.get("data", ""), color, row["n"] + 1, keyword, values.get("emoji_id", ""))
     await update.callback_query.edit_message_text(
@@ -1338,6 +1350,8 @@ async def delete_button_filter(update, context):
     with db() as conn:
         conn.execute("DELETE FROM button_filter_buttons WHERE chat_id=? AND keyword=?", (chat_id, keyword))
         cur = conn.execute("DELETE FROM button_filters WHERE chat_id=? AND keyword=?", (chat_id, keyword))
+    with db() as conn:
+        conn.execute("DELETE FROM button_filter_aliases WHERE chat_id=? AND (alias=? OR keyword=?)", (chat_id, keyword, keyword))
     await update.effective_message.reply_text("✅ Deleted." if cur.rowcount else "❌ Button filter not found.")
 
 
@@ -1415,13 +1429,20 @@ async def auto_filter_handler(update, context):
     message, chat = update.effective_message, update.effective_chat
     if not message or not chat or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP) or not message.text:
         return
-    if message.text.startswith("/") or not get_setting(chat.id, "auto_filter", 1):
+    if not get_setting(chat.id, "auto_filter", 1):
         return
     key = message.text.strip().lower()
+    if key.startswith("/"):
+        key = key.split()[0].split("@")[0].lstrip("/").lower()
+    if not key or " " in key:
+        return
     # Auto-enabled groups always read filters from the single master group.
     # The ON/OFF setting remains local to the group receiving the message.
     source_chat_id = MASTER_FILTER_GROUP_ID
     with db() as conn:
+        alias_row = conn.execute("SELECT keyword FROM button_filter_aliases WHERE chat_id=? AND alias=?", (source_chat_id, key)).fetchone()
+        if alias_row:
+            key = alias_row["keyword"]
         text_row = conn.execute("SELECT reply_text FROM text_filters WHERE chat_id=? AND keyword=?", (source_chat_id, key)).fetchone()
         btn_row = conn.execute("SELECT * FROM button_filters WHERE chat_id=? AND keyword=?", (source_chat_id, key)).fetchone()
         media_row = conn.execute("SELECT * FROM media_filters WHERE chat_id=? AND keyword=?", (source_chat_id, key)).fetchone()
@@ -1712,13 +1733,30 @@ async def listpersonal_command(update, context):
 
 
 async def personal_dynamic_command(update, context):
-    if not update.effective_chat or update.effective_chat.type != ChatType.PRIVATE:
+    chat = update.effective_chat
+    message = update.effective_message
+    user = update.effective_user
+    if not chat or not message or not message.text or not message.text.startswith("/"):
         return
-    command = update.effective_message.text.split()[0].lstrip("/").split("@")[0].lower()
-    with db() as conn:
-        row = conn.execute("SELECT reply FROM personal_commands WHERE user_id=? AND command=?", (update.effective_user.id, command)).fetchone()
-    if row:
-        await update.effective_message.reply_text(row["reply"])
+    command = message.text.split()[0].lstrip("/").split("@")[0].lower()
+    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) and get_setting(chat.id, "auto_filter", 1):
+        source_chat_id = MASTER_FILTER_GROUP_ID
+        with db() as conn:
+            alias_row = conn.execute("SELECT keyword FROM button_filter_aliases WHERE chat_id=? AND alias=?", (source_chat_id, command)).fetchone()
+            key = alias_row["keyword"] if alias_row else command
+            row = conn.execute("SELECT * FROM button_filters WHERE chat_id=? AND keyword=?", (source_chat_id, key)).fetchone()
+        if row:
+            buttons = load_buttons("button_filter_buttons", source_chat_id, key)
+            if not buttons and row["button_text"] and row["button_url"]:
+                await message.reply_text(row["reply_text"] or "", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(row["button_text"], url=row["button_url"])] ]))
+            else:
+                await message.reply_text(row["reply_text"] or "", reply_markup=buttons_markup(buttons, "fb"))
+            return
+    if chat.type == ChatType.PRIVATE and user:
+        with db() as conn:
+            row = conn.execute("SELECT reply FROM personal_commands WHERE user_id=? AND command=?", (user.id, command)).fetchone()
+        if row:
+            await message.reply_text(row["reply"])
 
 
 # ============================================================
@@ -2509,9 +2547,15 @@ async def conversation_input(update, context):
                 await message.reply_text("Keyword cannot be empty. Send the keyword first.")
                 return
             state["kind"] = "button_filter_reply"
-            state["keyword"] = keyword.lower()
+            aliases = [part.strip().lower().lstrip("/") for part in keyword.split(",") if part.strip()]
+            aliases = list(dict.fromkeys(aliases))
+            if not aliases or any(not re.fullmatch(r"[a-z0-9_]{1,32}", alias) for alias in aliases):
+                await message.reply_text("Use valid keywords separated by commas, e.g. mic, mike. Letters, numbers and _ only.")
+                return
+            state["keyword"] = aliases[0]
+            state["aliases"] = aliases
             await message.reply_text(
-                "Step 2/2 — Now send the reply message for this keyword."
+                "Step 2/2 — Now send the reply message for all keywords: " + ", ".join(aliases)
             )
             return
         if kind == "button_filter_reply":
@@ -2520,8 +2564,10 @@ async def conversation_input(update, context):
                 await message.reply_text("Reply message cannot be empty. Send the reply message.")
                 return
             keyword = state.get("keyword", "").strip().lower()
+            aliases = state.get("aliases", [keyword])
             context.user_data.pop("v7_state", None)
             start_button_wizard(context, "filter", chat_id, keyword, reply_text)
+            context.user_data["v7_button"]["aliases"] = aliases
             await message.reply_text(
                 "✅ Keyword and reply message received.\n\nChoose the button type:",
                 reply_markup=button_type_keyboard("filter"),
@@ -2672,7 +2718,7 @@ def main():
     register_handlers(application)
     if not CLONE_WORKER:
         start_clone_supervisor()
-    logger.info("Teach Guru Filter Bot Version 9 is starting...")
+    logger.info("Teach Guru Filter Bot Version 14 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
