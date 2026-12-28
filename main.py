@@ -745,10 +745,11 @@ def filter_menu_keyboard(kind):
     rows = [
         [InlineKeyboardButton("➕ Add", callback_data=f"action:{kind}:add")],
         [InlineKeyboardButton("🗑 Delete", callback_data=f"action:{kind}:delete")],
-        [InlineKeyboardButton("📋 List", callback_data=f"action:{kind}:list")],
     ]
     if kind == "button":
         rows.append([InlineKeyboardButton("➕ Add Keyword to Existing Filter", callback_data="action:button:add_keyword")])
+    rows.append([InlineKeyboardButton("📋 List", callback_data=f"action:{kind}:list")])
+    if kind == "button":
         rows.append([InlineKeyboardButton("🛠 Manage Buttons", callback_data="action:button:manage")])
     rows.append([InlineKeyboardButton("🔙 Back to Dashboard", callback_data="menu:dashboard")])
     return InlineKeyboardMarkup(rows)
