@@ -2013,7 +2013,10 @@ async def filter_action_callback(update, context):
         context.user_data["v7_state"] = {"kind": "button_filter_keyword", "chat_id": chat_id}
         await query.edit_message_text(
             "Step 1/2 — Send the filter keyword.\nExample: hello",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel")]]),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel"),
+                InlineKeyboardButton("🔙 Back", callback_data="feature:button"),
+            ]]),
         )
         return
     if action == "manage" and kind == "button":
@@ -2068,7 +2071,10 @@ async def blankfix_callback(update, context):
     await query.edit_message_text(
         "Send the correct keyword for this filter. Example: ID STICK\n"
         "The existing reply and buttons will be kept.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel")]]),
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel"),
+            InlineKeyboardButton("🔙 Back", callback_data="feature:button"),
+        ]]),
     )
 
 
@@ -2107,7 +2113,7 @@ async def alias_callback(update, context):
         f"Send the additional keywords for '{row['keyword']}', separated by commas.\n"
         "Example: mice, system, mike\n\n"
         "The existing reply and buttons will be reused. Nothing will be deleted.\n\n"
-        "Keyword - ➕ " + ", ".join(all_keywords),
+        "➕ " + ", ".join(all_keywords),
         reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel"),
             InlineKeyboardButton("🔙 Back", callback_data="feature:button"),
@@ -2311,7 +2317,7 @@ async def button_builder_callback(update, context):
     query = update.callback_query
     await query.answer()
     data = query.data
-    if data not in ("bt_remove", "bt_cancel"):
+    if data not in ("bt_remove", "bt_cancel", "bt_back"):
         wizard = context.user_data.get("v7_button")
         chat_id = wizard.get("chat_id") if wizard else get_user_selection(query.from_user.id)
         if (
@@ -2331,7 +2337,23 @@ async def button_builder_callback(update, context):
     if data == "bt_cancel":
         context.user_data.pop("v7_button", None)
         context.user_data.pop("v7_state", None)
-        await query.edit_message_text("❌ Button creation cancelled.")
+        await query.edit_message_text("❌ Button creation cancelled.", reply_markup=filter_menu_keyboard("button"))
+        return
+    if data == "bt_back":
+        state = context.user_data.get("v7_state") or {}
+        if state.get("kind") == "button_filter_reply":
+            state["kind"] = "button_filter_keyword"
+            state.pop("keyword", None)
+            state.pop("aliases", None)
+            await query.edit_message_text(
+                "Step 1/2 — Send the filter keyword.\nExample: hello",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel"),
+                    InlineKeyboardButton("🔙 Back", callback_data="feature:button"),
+                ]]),
+            )
+        else:
+            await query.edit_message_text("🔙 Back to Button Filters.", reply_markup=filter_menu_keyboard("button"))
         return
     if data.startswith("bt_start:"):
         target = data.split(":", 1)[1]
@@ -2745,7 +2767,11 @@ async def conversation_input(update, context):
             state["keyword"] = aliases[0]
             state["aliases"] = aliases
             await message.reply_text(
-                "Step 2/2 — Now send the reply message for all keywords: " + ", ".join(aliases)
+                "Step 2/2 — Now send the reply message for all keywords: " + ", ".join(aliases),
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel"),
+                    InlineKeyboardButton("🔙 Back", callback_data="bt_back"),
+                ]]),
             )
             return
         if kind == "button_filter_reply":
@@ -2910,7 +2936,7 @@ def main():
     register_handlers(application)
     if not CLONE_WORKER:
         start_clone_supervisor()
-    logger.info("Teach Guru Filter Bot Version 19 is starting...")
+    logger.info("Teach Guru Filter Bot Version 20 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
