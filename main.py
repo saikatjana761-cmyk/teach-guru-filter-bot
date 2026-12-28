@@ -2001,8 +2001,9 @@ async def filter_action_callback(update, context):
             return
         kb = []
         for row in rows:
-            existing_keywords = [row["keyword"]] + alias_map.get(row["id"], [])
-            display = ", ".join(existing_keywords)
+            # Keep the picker button limited to the main filter keyword.
+            # Existing aliases are shown only after the filter is selected.
+            display = (row["keyword"] or "").strip() or "(blank keyword)"
             if len(display) > 55:
                 display = display[:52] + "..."
             kb.append([InlineKeyboardButton(f"➕ {display}", callback_data=f"alias:choose:{row['id']}")])
@@ -2936,7 +2937,7 @@ def main():
     register_handlers(application)
     if not CLONE_WORKER:
         start_clone_supervisor()
-    logger.info("Teach Guru Filter Bot Version 20 is starting...")
+    logger.info("Teach Guru Filter Bot Version 21 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
