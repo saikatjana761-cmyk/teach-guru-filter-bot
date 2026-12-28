@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 15 - MULTI-WORD FILTER MATCHING
+# VERSION 16 - ADD KEYWORDS TO EXISTING FILTERS
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -66,7 +66,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 15 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 16 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
@@ -748,6 +748,7 @@ def filter_menu_keyboard(kind):
         [InlineKeyboardButton("📋 List", callback_data=f"action:{kind}:list")],
     ]
     if kind == "button":
+        rows.append([InlineKeyboardButton("➕ Add Keyword to Existing Filter", callback_data="action:button:add_keyword")])
         rows.append([InlineKeyboardButton("🛠 Manage Buttons", callback_data="action:button:manage")])
     rows.append([InlineKeyboardButton("🔙 Back to Dashboard", callback_data="menu:dashboard")])
     return InlineKeyboardMarkup(rows)
@@ -1967,6 +1968,19 @@ async def filter_action_callback(update, context):
                 body = "\n".join(f"{r['keyword']} ({r['media_type']})" for r in rows)
         await query.edit_message_text((body or "No filters found."), reply_markup=filter_menu_keyboard(kind))
         return
+    if action == "add_keyword" and kind == "button":
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT id, keyword FROM button_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
+                (chat_id,),
+            ).fetchall()
+        if not rows:
+            await query.edit_message_text("No button filters found. Create a button filter first.", reply_markup=filter_menu_keyboard("button"))
+            return
+        kb = [[InlineKeyboardButton(f"➕ {row['keyword']}", callback_data=f"alias:choose:{row['id']}")] for row in rows]
+        kb.append([InlineKeyboardButton("🔙 Back", callback_data="feature:button")])
+        await query.edit_message_text("Choose the existing filter that should receive new keywords:", reply_markup=InlineKeyboardMarkup(kb))
+        return
     if action == "add" and kind == "button":
         context.user_data["v7_state"] = {"kind": "button_filter_keyword", "chat_id": chat_id}
         await query.edit_message_text(
@@ -1996,6 +2010,39 @@ async def filter_action_callback(update, context):
         await query.edit_message_text("Reply to a photo, video or document in the group with:\n/addmedia keyword", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data=f"feature:{kind}")]]))
     else:
         await query.edit_message_text("Send in the bot chat:\n" + instructions.get(kind, {}).get(action, "Command unavailable."), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data=f"feature:{kind}")]]))
+
+
+async def alias_callback(update, context):
+    query = update.callback_query
+    await query.answer()
+    chat_id = get_user_selection(query.from_user.id)
+    if not chat_id or not await is_admin(context, chat_id, query.from_user.id):
+        await query.edit_message_text("Admin access required.")
+        return
+    parts = query.data.split(":")
+    if len(parts) != 3 or parts[1] != "choose" or not parts[2].isdigit():
+        await query.edit_message_text("Invalid filter selection.")
+        return
+    filter_id = int(parts[2])
+    with db() as conn:
+        row = conn.execute(
+            "SELECT keyword FROM button_filters WHERE id=? AND chat_id=?",
+            (filter_id, chat_id),
+        ).fetchone()
+    if not row:
+        await query.edit_message_text("That filter no longer exists.", reply_markup=filter_menu_keyboard("button"))
+        return
+    context.user_data["v7_state"] = {
+        "kind": "button_filter_aliases",
+        "chat_id": chat_id,
+        "keyword": row["keyword"],
+    }
+    await query.edit_message_text(
+        f"Send the additional keywords for '{row['keyword']}', separated by commas.\n"
+        "Example: mice, system, mike\n\n"
+        "The existing reply and buttons will be reused. Nothing will be deleted.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel")]]),
+    )
 
 
 async def setting_callback(update, context):
@@ -2543,16 +2590,57 @@ async def conversation_input(update, context):
             context.user_data.pop("v7_state", None)
             await message.reply_text("✅ Welcome buttons saved.", reply_markup=welcome_editor_keyboard(chat_id))
             return
+        if kind == "button_filter_aliases":
+            raw = message.text or ""
+            aliases = [" ".join(part.strip().lower().lstrip("/").split()) for part in raw.split(",") if part.strip()]
+            aliases = list(dict.fromkeys(aliases))
+            valid = re.compile(r"[a-z0-9_]+(?: [a-z0-9_]+)*")
+            if not aliases or any(len(alias) > 64 or not valid.fullmatch(alias) for alias in aliases):
+                await message.reply_text("Send valid keywords separated by commas. Use letters, numbers, underscores and spaces only. Example: mice, system, id stick")
+                return
+            canonical = " ".join(state.get("keyword", "").lower().split())
+            added, skipped = [], []
+            with db() as conn:
+                for alias in aliases:
+                    if alias == canonical:
+                        skipped.append(alias)
+                        continue
+                    existing = conn.execute(
+                        "SELECT keyword FROM button_filter_aliases WHERE chat_id=? AND alias=?",
+                        (chat_id, alias),
+                    ).fetchone()
+                    canonical_exists = conn.execute(
+                        "SELECT keyword FROM button_filters WHERE chat_id=? AND keyword=?",
+                        (chat_id, alias),
+                    ).fetchone()
+                    if existing or canonical_exists:
+                        skipped.append(alias)
+                        continue
+                    conn.execute(
+                        "INSERT OR IGNORE INTO button_filter_aliases(chat_id,alias,keyword) VALUES(?,?,?)",
+                        (chat_id, alias, canonical),
+                    )
+                    added.append(alias)
+            context.user_data.pop("v7_state", None)
+            result = "✅ Added keywords: " + (", ".join(added) if added else "none")
+            if skipped:
+                result += "\n⚠️ Already used or duplicate: " + ", ".join(skipped)
+            result += f"\n\nAll keywords now use the same reply and buttons as '{canonical}'."
+            await message.reply_text(result, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Button Filters", callback_data="feature:button")]]))
+            return
+
         if kind == "button_filter_keyword":
             keyword = message.text.strip() if message.text else ""
             if not keyword:
                 await message.reply_text("Keyword cannot be empty. Send the keyword first.")
                 return
             state["kind"] = "button_filter_reply"
-            aliases = [part.strip().lower().lstrip("/") for part in keyword.split(",") if part.strip()]
+            aliases = [" ".join(part.strip().lower().lstrip("/").split()) for part in keyword.split(",") if part.strip()]
             aliases = list(dict.fromkeys(aliases))
-            if not aliases or any(not re.fullmatch(r"[a-z0-9_]{1,32}", alias) for alias in aliases):
-                await message.reply_text("Use valid keywords separated by commas, e.g. mic, mike. Letters, numbers and _ only.")
+            valid = re.compile(r"[a-z0-9_]+(?: [a-z0-9_]+)*")
+            if not aliases or any(len(alias) > 64 or not valid.fullmatch(alias) for alias in aliases):
+                await message.reply_text("Use valid keywords separated by commas, e.g. mic, mike or id stick. Letters, numbers, underscores and spaces only.")
+                state["kind"] = "button_filter_keyword"
                 return
             state["keyword"] = aliases[0]
             state["aliases"] = aliases
@@ -2685,6 +2773,7 @@ def register_handlers(application):
     application.add_handler(CallbackQueryHandler(clone_callback, pattern=r"^clone:"))
     application.add_handler(CallbackQueryHandler(choose_chat_callback, pattern=r"^selectchat:"))
     application.add_handler(CallbackQueryHandler(filter_action_callback, pattern=r"^action:"))
+    application.add_handler(CallbackQueryHandler(alias_callback, pattern=r"^alias:"))
     application.add_handler(CallbackQueryHandler(setting_callback, pattern=r"^setting:"))
     application.add_handler(CallbackQueryHandler(welcome_callback, pattern=r"^welcome:"))
     application.add_handler(CallbackQueryHandler(welcome_editor_callback, pattern=r"^wel_edit:"))
@@ -2720,7 +2809,7 @@ def main():
     register_handlers(application)
     if not CLONE_WORKER:
         start_clone_supervisor()
-    logger.info("Teach Guru Filter Bot Version 15 is starting...")
+    logger.info("Teach Guru Filter Bot Version 16 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
