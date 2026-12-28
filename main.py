@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 18 - SHOW EXISTING KEYWORD ALIASES IN FILTER PICKER
+# VERSION 19 - KEYWORD SUMMARY AND BACK BUTTONS
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -66,7 +66,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 18 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 19 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
@@ -2092,6 +2092,12 @@ async def alias_callback(update, context):
     if not row:
         await query.edit_message_text("That filter no longer exists.", reply_markup=filter_menu_keyboard("button"))
         return
+    with db() as conn:
+        aliases = conn.execute(
+            "SELECT alias FROM button_filter_aliases WHERE chat_id=? AND keyword=? ORDER BY alias COLLATE NOCASE",
+            (chat_id, row["keyword"]),
+        ).fetchall()
+    all_keywords = [row["keyword"]] + [item["alias"] for item in aliases]
     context.user_data["v7_state"] = {
         "kind": "button_filter_aliases",
         "chat_id": chat_id,
@@ -2100,8 +2106,12 @@ async def alias_callback(update, context):
     await query.edit_message_text(
         f"Send the additional keywords for '{row['keyword']}', separated by commas.\n"
         "Example: mice, system, mike\n\n"
-        "The existing reply and buttons will be reused. Nothing will be deleted.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel")]]),
+        "The existing reply and buttons will be reused. Nothing will be deleted.\n\n"
+        "Keyword - ➕ " + ", ".join(all_keywords),
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel"),
+            InlineKeyboardButton("🔙 Back", callback_data="feature:button"),
+        ]]),
     )
 
 
@@ -2900,7 +2910,7 @@ def main():
     register_handlers(application)
     if not CLONE_WORKER:
         start_clone_supervisor()
-    logger.info("Teach Guru Filter Bot Version 18 is starting...")
+    logger.info("Teach Guru Filter Bot Version 19 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
