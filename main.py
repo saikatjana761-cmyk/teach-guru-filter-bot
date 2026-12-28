@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 14 - MULTI-KEYWORD FILTER ALIASES AND SLASH COMMANDS
+# VERSION 15 - MULTI-WORD FILTER MATCHING
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -66,7 +66,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 13 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 15 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
@@ -1431,10 +1431,12 @@ async def auto_filter_handler(update, context):
         return
     if not get_setting(chat.id, "auto_filter", 1):
         return
-    key = message.text.strip().lower()
+    # Match complete phrases as well as single-word keywords.
+    # Collapse repeated whitespace so "ID   STICK" matches "id stick".
+    key = " ".join(message.text.strip().lower().split())
     if key.startswith("/"):
         key = key.split()[0].split("@")[0].lstrip("/").lower()
-    if not key or " " in key:
+    if not key:
         return
     # Auto-enabled groups always read filters from the single master group.
     # The ON/OFF setting remains local to the group receiving the message.
@@ -2718,7 +2720,7 @@ def main():
     register_handlers(application)
     if not CLONE_WORKER:
         start_clone_supervisor()
-    logger.info("Teach Guru Filter Bot Version 14 is starting...")
+    logger.info("Teach Guru Filter Bot Version 15 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
