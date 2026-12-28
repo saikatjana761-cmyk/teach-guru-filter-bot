@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 17 - REPAIR BLANK BUTTON FILTER KEYWORDS
+# VERSION 18 - SHOW EXISTING KEYWORD ALIASES IN FILTER PICKER
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -66,7 +66,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 17 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 18 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
@@ -1989,10 +1989,23 @@ async def filter_action_callback(update, context):
                 "SELECT id, keyword FROM button_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
                 (chat_id,),
             ).fetchall()
+            alias_map = {}
+            for row in rows:
+                aliases = conn.execute(
+                    "SELECT alias FROM button_filter_aliases WHERE chat_id=? AND keyword=? ORDER BY alias COLLATE NOCASE",
+                    (chat_id, row["keyword"]),
+                ).fetchall()
+                alias_map[row["id"]] = [item["alias"] for item in aliases]
         if not rows:
             await query.edit_message_text("No button filters found. Create a button filter first.", reply_markup=filter_menu_keyboard("button"))
             return
-        kb = [[InlineKeyboardButton(f"➕ {row['keyword']}", callback_data=f"alias:choose:{row['id']}")] for row in rows]
+        kb = []
+        for row in rows:
+            existing_keywords = [row["keyword"]] + alias_map.get(row["id"], [])
+            display = ", ".join(existing_keywords)
+            if len(display) > 55:
+                display = display[:52] + "..."
+            kb.append([InlineKeyboardButton(f"➕ {display}", callback_data=f"alias:choose:{row['id']}")])
         kb.append([InlineKeyboardButton("🔙 Back", callback_data="feature:button")])
         await query.edit_message_text("Choose the existing filter that should receive new keywords:", reply_markup=InlineKeyboardMarkup(kb))
         return
@@ -2887,7 +2900,7 @@ def main():
     register_handlers(application)
     if not CLONE_WORKER:
         start_clone_supervisor()
-    logger.info("Teach Guru Filter Bot Version 17 is starting...")
+    logger.info("Teach Guru Filter Bot Version 18 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
