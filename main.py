@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 23 - TEXT/MEDIA BROADCAST WITH INLINE BUTTONS
+# VERSION 24 - AUTO JOIN APPROVAL + BROADCAST TO ALL BOT CHATS
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -31,6 +31,7 @@ from telegram.ext import (
     CallbackQueryHandler,
     MessageHandler,
     ChatMemberHandler,
+    ChatJoinRequestHandler,
     ContextTypes,
     filters,
 )
@@ -67,7 +68,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 19 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 24 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
@@ -219,6 +220,7 @@ def setup_db():
         # Old V5/V6 installations may have legacy `reply` columns with NOT NULL.
         # Add reply_text but keep the old column and populate both on inserts.
         add_column(conn, "chats", "bot_is_admin", "INTEGER DEFAULT 0")
+        add_column(conn, "chats", "bot_is_present", "INTEGER DEFAULT 1")
         add_column(conn, "chats", "added_by", "INTEGER DEFAULT 0")
         add_column(conn, "settings", "auto_filter", "INTEGER DEFAULT 1")
         add_column(conn, "settings", "antispam", "INTEGER DEFAULT 0")
@@ -671,10 +673,25 @@ async def my_chat_member_update(update, context):
         return
     save_chat(event.chat, event.from_user.id if event.from_user else 0)
     active = event.new_chat_member.status in ("administrator", "creator")
+    present = event.new_chat_member.status not in ("left", "kicked")
     with db() as conn:
-        conn.execute("UPDATE chats SET bot_is_admin=? WHERE chat_id=?", (int(active), event.chat.id))
-        if active:
+        conn.execute("UPDATE chats SET bot_is_admin=?, bot_is_present=? WHERE chat_id=?", (int(active), int(present), event.chat.id))
+        if present:
             conn.execute("INSERT OR IGNORE INTO settings (chat_id) VALUES (?)", (event.chat.id,))
+
+
+async def handle_join_request(update, context):
+    request = update.chat_join_request
+    if not request:
+        return
+    chat_id = request.chat.id
+    if not get_setting(chat_id, "approval_mode", 0):
+        return
+    try:
+        await context.bot.approve_chat_join_request(chat_id=chat_id, user_id=request.from_user.id)
+        logger.info("Auto-approved join request: chat_id=%s user_id=%s", chat_id, request.from_user.id)
+    except TelegramError as exc:
+        logger.warning("Join request approval failed (chat_id=%s): %s", chat_id, type(exc).__name__)
 
 
 async def track_group_message(update, context):
@@ -684,7 +701,7 @@ async def track_group_message(update, context):
     save_chat(chat)
     active = await is_bot_admin(context, chat.id)
     with db() as conn:
-        conn.execute("UPDATE chats SET bot_is_admin=? WHERE chat_id=?", (int(active), chat.id))
+        conn.execute("UPDATE chats SET bot_is_admin=?, bot_is_present=1 WHERE chat_id=?", (int(active), chat.id))
 
 
 # ============================================================
@@ -1629,7 +1646,7 @@ def broadcast_after_content_keyboard():
 
 async def send_broadcast(context, source_chat_id, message_id, buttons=None):
     with db() as conn:
-        rows = conn.execute("SELECT DISTINCT chat_id FROM chats").fetchall()
+        rows = conn.execute("SELECT DISTINCT chat_id FROM chats WHERE bot_is_present=1 AND chat_type IN ('group','supergroup','channel')").fetchall()
     markup = InlineKeyboardMarkup(buttons) if buttons else None
     sent = failed = 0
     for row in rows:
@@ -1973,6 +1990,7 @@ async def feature_callback(update, context):
             [InlineKeyboardButton("📊 Statistics", callback_data="setting:stats")],
             [InlineKeyboardButton("🔄 Toggle Auto Filter", callback_data="setting:auto")],
             [InlineKeyboardButton("📝 Set Group Rules", callback_data="setting:rules")],
+            [InlineKeyboardButton(("🟢 Disable" if get_setting(chat_id, "approval_mode", 0) else "🔴 Enable") + " Join Request Auto Approval", callback_data="setting:approval")],
             [InlineKeyboardButton("🔙 Back to Dashboard", callback_data="menu:dashboard")],
         ]))
     elif feature == "antispam":
@@ -2225,6 +2243,14 @@ async def setting_callback(update, context):
         value = 0 if get_setting(chat_id, "auto_filter", 1) else 1
         set_setting(chat_id, "auto_filter", value)
         await query.edit_message_text(f"✅ Auto Filter is now {'ON' if value else 'OFF'}.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Dashboard", callback_data="menu:dashboard")]]))
+    elif query.data == "setting:approval":
+        value = 0 if get_setting(chat_id, "approval_mode", 0) else 1
+        set_setting(chat_id, "approval_mode", value)
+        state = "ON" if value else "OFF"
+        await query.edit_message_text(
+            f"✅ Join Request Auto Approval is now {state}.\\n\\nWhen ON, new join requests in this group/channel will be approved automatically.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Group Settings", callback_data="feature:settings")]])
+        )
     elif query.data == "setting:rules":
         context.user_data["v7_state"] = {"kind": "group_rules", "chat_id": chat_id}
         await query.edit_message_text("Send the group rules now, or /cancel to stop.")
@@ -3047,6 +3073,7 @@ def register_handlers(application):
 
     # Chat lifecycle and group message listeners
     application.add_handler(ChatMemberHandler(my_chat_member_update, ChatMemberHandler.MY_CHAT_MEMBER))
+    application.add_handler(ChatJoinRequestHandler(handle_join_request))
     application.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, new_member_welcome))
     application.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, antispam_handler), group=1)
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, auto_filter_handler), group=2)
@@ -3067,7 +3094,7 @@ def main():
     register_handlers(application)
     if not CLONE_WORKER:
         start_clone_supervisor()
-    logger.info("Teach Guru Filter Bot Version 23 is starting...")
+    logger.info("Teach Guru Filter Bot Version 24 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
