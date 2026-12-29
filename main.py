@@ -750,10 +750,9 @@ def main_keyboard(bot_username="", user_id=None):
 
 def owner_dashboard_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("👥 Select Group", callback_data="menu:groups"),
-         InlineKeyboardButton("📢 Select Channel", callback_data="menu:channels")],
         [InlineKeyboardButton("🌐 All Groups", callback_data="owner:allgroups"),
          InlineKeyboardButton("🌐 All Channels", callback_data="owner:allchannels")],
+        [InlineKeyboardButton("📢 Broadcast", callback_data="owner:broadcast")],
         [InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")],
     ])
 
@@ -2064,6 +2063,15 @@ async def menu_callback(update, context):
         keyboard = await chat_selection_keyboard(kind, query.from_user.id, context, owner_all=True)
         heading = "🌐 ALL REGISTERED GROUPS" if kind == "group" else "🌐 ALL REGISTERED CHANNELS"
         await query.edit_message_text(heading + ":", reply_markup=keyboard)
+    elif query.data == "owner:broadcast":
+        if query.from_user.id != OWNER_ID:
+            await query.edit_message_text("❌ Owner access only.")
+            return
+        context.user_data.pop("broadcast_state", None)
+        await query.edit_message_text(
+            "📢 BROADCAST CENTER\\n\\nChoose what you want to send to all chats where the bot is registered.",
+            reply_markup=broadcast_menu_keyboard(),
+        )
     elif query.data == "menu:help":
         await query.edit_message_text(HELP_TEXT, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")]]))
 
