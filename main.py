@@ -608,6 +608,27 @@ async def is_admin(context, chat_id, user_id):
     return False
 
 
+async def is_actual_chat_admin(context, chat_id, user_id):
+    """Check Telegram's real admin status, without owner/controller bypass."""
+    admin_statuses = ("administrator", "creator", "owner")
+    try:
+        member = await context.bot.get_chat_member(chat_id, user_id)
+        if str(member.status).lower() in admin_statuses:
+            return True
+    except TelegramError as exc:
+        logger.info("Direct admin check failed (chat_id=%s, user_id=%s): %s", chat_id, user_id, type(exc).__name__)
+    try:
+        administrators = await context.bot.get_chat_administrators(chat_id)
+        return any(
+            administrator.user.id == user_id
+            and str(administrator.status).lower() in admin_statuses
+            for administrator in administrators
+        )
+    except TelegramError as exc:
+        logger.info("Admin-list check failed (chat_id=%s, user_id=%s): %s", chat_id, user_id, type(exc).__name__)
+    return False
+
+
 async def is_bot_admin(context, chat_id):
     try:
         member = await context.bot.get_chat_member(chat_id, context.bot.id)
@@ -755,18 +776,27 @@ async def chat_selection_keyboard(kind, user_id, context, owner_all=False):
     if owner_all and user_id == OWNER_ID:
         with db() as conn:
             chats = conn.execute(
-                "SELECT chat_id, title, chat_type FROM chats ORDER BY title COLLATE NOCASE"
+                "SELECT chat_id, title, chat_type FROM chats WHERE bot_is_admin=1 ORDER BY title COLLATE NOCASE"
             ).fetchall()
 
     for chat in chats:
+        # Refresh stale DB state and show only chats where the bot is currently admin.
+        if not await is_bot_admin(context, chat["chat_id"]):
+            with db() as conn:
+                conn.execute("UPDATE chats SET bot_is_admin=0 WHERE chat_id=?", (chat["chat_id"],))
+            continue
         ctype = chat["chat_type"]
         if kind == "group" and ctype not in ("group", "supergroup"):
             continue
         if kind == "channel" and ctype != "channel":
             continue
-        # Owner's All list includes every registered chat; normal lists remain admin-filtered.
+        # Select Group/Channel must verify the owner's real Telegram admin status.
+        # All Groups/Channels only require the bot itself to be an administrator.
         if not (owner_all and user_id == OWNER_ID):
-            if not await is_admin(context, chat["chat_id"], user_id):
+            if user_id == OWNER_ID:
+                if not await is_actual_chat_admin(context, chat["chat_id"], user_id):
+                    continue
+            elif not await is_admin(context, chat["chat_id"], user_id):
                 continue
 
         title = (chat["title"] or str(chat["chat_id"]))[:45]
@@ -2052,7 +2082,12 @@ async def choose_chat_callback(update, context):
     if not row:
         await query.edit_message_text("❌ Chat not found or bot is not admin there.")
         return
-    if user_id != OWNER_ID and not await is_admin(context, chat_id, user_id):
+    human_admin = (
+        await is_actual_chat_admin(context, chat_id, user_id)
+        if user_id == OWNER_ID
+        else await is_admin(context, chat_id, user_id)
+    )
+    if not human_admin:
         await query.edit_message_text("❌ You are not recognized as an administrator of this chat. Anonymous admin actions cannot be verified by Telegram.")
         return
     if not await is_bot_admin(context, chat_id):
