@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 19 - KEYWORD SUMMARY AND BACK BUTTONS
+# VERSION 23 - TEXT/MEDIA BROADCAST WITH INLINE BUTTONS
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -16,6 +16,7 @@ import sys
 import subprocess
 import threading
 import time
+import asyncio
 from collections import defaultdict, deque
 from datetime import datetime
 from time import monotonic
@@ -1610,24 +1611,108 @@ async def clone_command(update, context):
     await update.effective_message.reply_text("✅ Chat settings, filters, welcome content and buttons cloned.")
 
 
+def broadcast_menu_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📝 Text Broadcast", callback_data="broadcast:text")],
+        [InlineKeyboardButton("🖼 Media Broadcast", callback_data="broadcast:media")],
+        [InlineKeyboardButton("❌ Cancel", callback_data="broadcast:cancel")],
+    ])
+
+
+def broadcast_after_content_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔘 Add Buttons", callback_data="broadcast:addbuttons")],
+        [InlineKeyboardButton("🚀 Send Broadcast", callback_data="broadcast:send")],
+        [InlineKeyboardButton("❌ Cancel", callback_data="broadcast:cancel")],
+    ])
+
+
+async def send_broadcast(context, source_chat_id, message_id, buttons=None):
+    with db() as conn:
+        rows = conn.execute("SELECT DISTINCT chat_id FROM chats").fetchall()
+    markup = InlineKeyboardMarkup(buttons) if buttons else None
+    sent = failed = 0
+    for row in rows:
+        try:
+            await context.bot.copy_message(
+                chat_id=row["chat_id"],
+                from_chat_id=source_chat_id,
+                message_id=message_id,
+                reply_markup=markup,
+            )
+            sent += 1
+        except TelegramError as exc:
+            failed += 1
+            logger.warning("Broadcast failed for chat %s: %s", row["chat_id"], type(exc).__name__)
+        await asyncio.sleep(0.04)
+    return sent, failed
+
+
 async def broadcast_command(update, context):
     if not is_owner(update):
         await update.effective_message.reply_text("❌ Owner only command.")
         return
-    text = update.effective_message.text.partition(" ")[2].strip()
-    if not text:
-        await update.effective_message.reply_text("Use: /broadcast your message")
+    context.user_data.pop("broadcast_state", None)
+    await update.effective_message.reply_text(
+        "📢 BROADCAST CENTER\n\nChoose what you want to send to all chats where the bot is registered.",
+        reply_markup=broadcast_menu_keyboard(),
+    )
+
+
+async def broadcast_callback(update, context):
+    query = update.callback_query
+    if query.from_user.id not in (OWNER_ID, GLOBAL_CONTROLLER_ID):
+        await query.answer("Owner only.", show_alert=True)
         return
-    with db() as conn:
-        rows = conn.execute("SELECT chat_id FROM chats").fetchall()
-    sent = failed = 0
-    for row in rows:
-        try:
-            await context.bot.send_message(row["chat_id"], text)
-            sent += 1
-        except TelegramError:
-            failed += 1
-    await update.effective_message.reply_text(f"Broadcast complete. Sent: {sent}; Failed: {failed}")
+    await query.answer()
+    data = query.data
+    if data == "broadcast:cancel":
+        context.user_data.pop("broadcast_state", None)
+        await query.edit_message_text("❌ Broadcast cancelled.")
+        return
+    if data == "broadcast:text":
+        context.user_data["broadcast_state"] = {"kind": "content"}
+        await query.edit_message_text(
+            "📝 Send the text message now. You can add inline buttons in the next step.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="broadcast:cancel")]]),
+        )
+        return
+    if data == "broadcast:media":
+        context.user_data["broadcast_state"] = {"kind": "content"}
+        await query.edit_message_text(
+            "🖼 Send the photo, video, document, animation or audio now. Caption will be preserved. You can add inline buttons in the next step.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="broadcast:cancel")]]),
+        )
+        return
+    if data == "broadcast:addbuttons":
+        state = context.user_data.get("broadcast_state")
+        if not state or not state.get("source_message_id"):
+            await query.edit_message_text("❌ Broadcast content not found. Start again with /broadcast.")
+            return
+        state["kind"] = "buttons"
+        await query.edit_message_text(
+            "🔘 Send buttons one per line in this format:\nButton Text | https://example.com\n\n"
+            "Example:\n📢 Join Channel | https://t.me/example\n🌐 Website | https://example.com\n\n"
+            "Maximum 20 buttons. Use valid http/https URLs.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="broadcast:cancel")]]),
+        )
+        return
+    if data == "broadcast:send":
+        state = context.user_data.get("broadcast_state")
+        if not state or not state.get("source_message_id"):
+            await query.edit_message_text("❌ Broadcast content not found. Start again with /broadcast.")
+            return
+        await query.edit_message_text("⏳ Sending broadcast...")
+        sent, failed = await send_broadcast(
+            context, state["source_chat_id"], state["source_message_id"], state.get("buttons")
+        )
+        context.user_data.pop("broadcast_state", None)
+        await context.bot.send_message(
+            chat_id=query.message.chat_id,
+            text=f"✅ Broadcast finished.\nSent: {sent}\nFailed: {failed}",
+        )
+
+
 
 
 async def set_start_command(update, context):
@@ -2594,6 +2679,45 @@ async def conversation_input(update, context):
         )
         return
 
+    broadcast_state = context.user_data.get("broadcast_state")
+    if broadcast_state:
+        if broadcast_state.get("kind") == "content":
+            if not (message.text or message.photo or message.video or message.document or message.animation or message.audio or message.voice):
+                await message.reply_text("Send text or supported media (photo/video/document/animation/audio/voice).")
+                return
+            broadcast_state["source_chat_id"] = message.chat_id
+            broadcast_state["source_message_id"] = message.message_id
+            broadcast_state["kind"] = "ready"
+            await message.reply_text(
+                "✅ Broadcast content received.\n\nYou can add inline buttons or send it now.",
+                reply_markup=broadcast_after_content_keyboard(),
+            )
+            return
+        if broadcast_state.get("kind") == "buttons":
+            raw = message.text or ""
+            rows = []
+            for line in raw.splitlines():
+                if not line.strip():
+                    continue
+                parts = [part.strip() for part in line.split("|", 1)]
+                if len(parts) != 2 or not parts[0] or not re.match(r"^https?://", parts[1], re.I):
+                    await message.reply_text("Invalid line. Use: Button Text | https://example.com")
+                    return
+                rows.append([InlineKeyboardButton(parts[0][:64], url=parts[1])])
+            if not rows or len(rows) > 20:
+                await message.reply_text("Send between 1 and 20 valid buttons, one per line.")
+                return
+            broadcast_state["buttons"] = rows
+            broadcast_state["kind"] = "ready"
+            await message.reply_text(
+                "✅ Broadcast buttons saved. Press Send Broadcast when ready.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🚀 Send Broadcast", callback_data="broadcast:send")],
+                    [InlineKeyboardButton("❌ Cancel", callback_data="broadcast:cancel")],
+                ]),
+            )
+            return
+
     state = context.user_data.get("v7_state")
     if state:
         kind = state.get("kind")
@@ -2902,6 +3026,7 @@ def register_handlers(application):
         application.add_handler(CommandHandler(command, callback))
 
     # Callback routing
+    application.add_handler(CallbackQueryHandler(broadcast_callback, pattern=r"^broadcast:"))
     application.add_handler(CallbackQueryHandler(clone_callback, pattern=r"^clone:"))
     application.add_handler(CallbackQueryHandler(choose_chat_callback, pattern=r"^selectchat:"))
     application.add_handler(CallbackQueryHandler(filter_action_callback, pattern=r"^action:"))
@@ -2942,7 +3067,7 @@ def main():
     register_handlers(application)
     if not CLONE_WORKER:
         start_clone_supervisor()
-    logger.info("Teach Guru Filter Bot Version 21 is starting...")
+    logger.info("Teach Guru Filter Bot Version 23 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
