@@ -499,12 +499,6 @@ def main_keyboard(bot_username="", user_id=None):
     ]
     if user_id == OWNER_ID:
         rows.append([InlineKeyboardButton("👑 Owner Dashboard", callback_data="owner:dashboard")])
-    if not CLONE_WORKER:
-        rows.extend([
-            [InlineKeyboardButton("🤖 Create My Bot", callback_data="clone:create")],
-            [InlineKeyboardButton("⚙️ Manage My Bots", callback_data="clone:list")],
-            [InlineKeyboardButton("📋 My Bots", callback_data="clone:list")],
-        ])
     rows.append([InlineKeyboardButton("📖 Help & Guide", callback_data="menu:help")])
     return InlineKeyboardMarkup(rows)
 
@@ -1410,7 +1404,7 @@ async def stats_command(update, context):
 
 
 # ============================================================
-# OWNER COMMANDS: CLONE, BROADCAST & START MENU BUTTONS
+# OWNER COMMANDS: BROADCAST & START MENU BUTTONS
 # ============================================================
 
 
