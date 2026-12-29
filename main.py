@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 24 - AUTO JOIN APPROVAL + BROADCAST TO ALL BOT CHATS
+# VERSION 25 - OWNER-ONLY /ADMIN PROMOTION COMMAND
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -1882,6 +1882,60 @@ HELP_TEXT = (
 async def help_command(update, context):
     await update.effective_message.reply_text(HELP_TEXT)
 
+async def admin_command(update, context):
+    message = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+
+    # Only the configured bot owner may run this command.
+    if not user or user.id != OWNER_ID:
+        await message.reply_text("❌ This command is available only to the bot owner.")
+        return
+
+    if not chat or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await message.reply_text("⚠️ Use /admin inside the group where you want to promote the bot owner.")
+        return
+
+    try:
+        bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
+        if bot_member.status != "administrator" or not getattr(bot_member, "can_promote_members", False):
+            await message.reply_text(
+                "❌ The bot must be an administrator with 'Add New Admins' permission before it can promote the bot owner."
+            )
+            return
+
+        target = await context.bot.get_chat_member(chat.id, OWNER_ID)
+        if target.status == "creator":
+            await message.reply_text("ℹ️ The bot owner is already the group creator.")
+            return
+
+        await context.bot.promote_chat_member(
+            chat_id=chat.id,
+            user_id=OWNER_ID,
+            is_anonymous=False,
+            can_manage_chat=True,
+            can_delete_messages=True,
+            can_manage_video_chats=True,
+            can_restrict_members=True,
+            can_promote_members=True,
+            can_change_info=True,
+            can_invite_users=True,
+            can_pin_messages=True,
+            can_manage_topics=True,
+        )
+        await message.reply_text(
+            "✅ Bot owner has been promoted to group administrator with all available group permissions.\n"
+            "👤 Anonymous Admin: OFF"
+        )
+    except TelegramError as exc:
+        logger.warning("Owner promotion failed in chat %s: %s", chat.id, type(exc).__name__)
+        await message.reply_text(
+            "❌ Could not promote the bot owner. Check that the bot has 'Add New Admins' permission "
+            "and that Telegram allows this promotion."
+        )
+
+
+
 
 async def guide_command(update, context):
     await help_command(update, context)
@@ -3021,7 +3075,7 @@ def register_handlers(application):
     # Basic commands
     for command, callback in (
         ("start", start_command), ("help", help_command), ("guide", guide_command),
-        ("panel", panel_command), ("cancel", cancel_command),
+        ("panel", panel_command), ("cancel", cancel_command), ("admin", admin_command),
     ):
         application.add_handler(CommandHandler(command, callback))
 
@@ -3094,7 +3148,7 @@ def main():
     register_handlers(application)
     if not CLONE_WORKER:
         start_clone_supervisor()
-    logger.info("Teach Guru Filter Bot Version 24 is starting...")
+    logger.info("Teach Guru Filter Bot Version 25 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
