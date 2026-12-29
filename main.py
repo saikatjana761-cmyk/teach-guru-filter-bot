@@ -748,8 +748,35 @@ async def chat_selection_keyboard(kind, user_id, context):
         # Only show chats where the requesting user is currently an admin.
         if not await is_admin(context, chat["chat_id"], user_id):
             continue
+
         title = (chat["title"] or str(chat["chat_id"]))[:45]
-        rows.append([InlineKeyboardButton(f"📌 {title}", callback_data=f"selectchat:{chat['chat_id']}")])
+        chat_id = chat["chat_id"]
+        buttons = [
+            InlineKeyboardButton(f"📌 {title}", callback_data=f"selectchat:{chat_id}")
+        ]
+
+        # Public chats use their username. Private chats use the bot's
+        # existing invite link, or create one when Telegram permissions allow.
+        join_url = ""
+        try:
+            chat_info = await context.bot.get_chat(chat_id)
+            username = getattr(chat_info, "username", None)
+            if username:
+                join_url = f"https://t.me/{username}"
+            else:
+                join_url = getattr(chat_info, "invite_link", None) or ""
+                if not join_url:
+                    join_url = await context.bot.export_chat_invite_link(chat_id)
+        except TelegramError as exc:
+            logger.info(
+                "Could not obtain Join link for chat %s: %s",
+                chat_id, type(exc).__name__
+            )
+
+        if join_url:
+            buttons.append(InlineKeyboardButton("🔗 Join", url=join_url))
+        rows.append(buttons)
+
     if not rows:
         rows.append([InlineKeyboardButton("No chats found where you and the bot are admins", callback_data="menu:home")])
     rows.append([InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")])
