@@ -492,8 +492,10 @@ async def track_group_message(update, context):
 
 def main_keyboard(bot_username="", user_id=None):
     add_url = f"https://t.me/{bot_username}?startgroup=true" if bot_username else "https://t.me/"
+    channel_url = f"https://t.me/{bot_username}?startchannel&admin=post_messages+edit_messages+invite_users" if bot_username else "https://t.me/"
     rows = [
-        [InlineKeyboardButton("➕ Add me to a Group", url=add_url)],
+        [InlineKeyboardButton("➕ Add me to a Group", url=add_url),
+         InlineKeyboardButton("➕ Add me to a Channel", url=channel_url)],
         [InlineKeyboardButton("👥 Select Group", callback_data="menu:groups"),
          InlineKeyboardButton("📢 Select Channel", callback_data="menu:channels")],
     ]
