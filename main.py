@@ -708,13 +708,15 @@ async def track_group_message(update, context):
 # KEYBOARDS & MAIN MENUS
 # ============================================================
 
-def main_keyboard(bot_username=""):
+def main_keyboard(bot_username="", user_id=None):
     add_url = f"https://t.me/{bot_username}?startgroup=true" if bot_username else "https://t.me/"
     rows = [
         [InlineKeyboardButton("➕ Add me to a Group", url=add_url)],
         [InlineKeyboardButton("👥 Select Group", callback_data="menu:groups"),
          InlineKeyboardButton("📢 Select Channel", callback_data="menu:channels")],
     ]
+    if user_id == OWNER_ID:
+        rows.append([InlineKeyboardButton("👑 Owner Dashboard", callback_data="owner:dashboard")])
     if not CLONE_WORKER:
         rows.extend([
             [InlineKeyboardButton("🤖 Create My Bot", callback_data="clone:create")],
@@ -723,6 +725,16 @@ def main_keyboard(bot_username=""):
         ])
     rows.append([InlineKeyboardButton("📖 Help & Guide", callback_data="menu:help")])
     return InlineKeyboardMarkup(rows)
+
+
+def owner_dashboard_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("👥 Select Group", callback_data="menu:groups"),
+         InlineKeyboardButton("📢 Select Channel", callback_data="menu:channels")],
+        [InlineKeyboardButton("🌐 All Groups", callback_data="owner:allgroups"),
+         InlineKeyboardButton("🌐 All Channels", callback_data="owner:allchannels")],
+        [InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")],
+    ])
 
 
 def dashboard_keyboard():
@@ -737,17 +749,25 @@ def dashboard_keyboard():
     ])
 
 
-async def chat_selection_keyboard(kind, user_id, context):
+async def chat_selection_keyboard(kind, user_id, context, owner_all=False):
     rows = []
-    for chat in available_chats():
+    chats = available_chats()
+    if owner_all and user_id == OWNER_ID:
+        with db() as conn:
+            chats = conn.execute(
+                "SELECT chat_id, title, chat_type FROM chats ORDER BY title COLLATE NOCASE"
+            ).fetchall()
+
+    for chat in chats:
         ctype = chat["chat_type"]
         if kind == "group" and ctype not in ("group", "supergroup"):
             continue
         if kind == "channel" and ctype != "channel":
             continue
-        # Only show chats where the requesting user is currently an admin.
-        if not await is_admin(context, chat["chat_id"], user_id):
-            continue
+        # Owner's All list includes every registered chat; normal lists remain admin-filtered.
+        if not (owner_all and user_id == OWNER_ID):
+            if not await is_admin(context, chat["chat_id"], user_id):
+                continue
 
         title = (chat["title"] or str(chat["chat_id"]))[:45]
         chat_id = chat["chat_id"]
@@ -755,8 +775,6 @@ async def chat_selection_keyboard(kind, user_id, context):
             InlineKeyboardButton(f"📌 {title}", callback_data=f"selectchat:{chat_id}")
         ]
 
-        # Public chats use their username. Private chats use the bot's
-        # existing invite link, or create one when Telegram permissions allow.
         join_url = ""
         try:
             chat_info = await context.bot.get_chat(chat_id)
@@ -765,21 +783,19 @@ async def chat_selection_keyboard(kind, user_id, context):
                 join_url = f"https://t.me/{username}"
             else:
                 join_url = getattr(chat_info, "invite_link", None) or ""
-                if not join_url:
+                if not join_url and await is_bot_admin(context, chat_id):
                     join_url = await context.bot.export_chat_invite_link(chat_id)
         except TelegramError as exc:
-            logger.info(
-                "Could not obtain Join link for chat %s: %s",
-                chat_id, type(exc).__name__
-            )
+            logger.info("Could not obtain Join link for chat %s: %s", chat_id, type(exc).__name__)
 
         if join_url:
             buttons.append(InlineKeyboardButton("🔗 Join", url=join_url))
         rows.append(buttons)
 
     if not rows:
-        rows.append([InlineKeyboardButton("No chats found where you and the bot are admins", callback_data="menu:home")])
-    rows.append([InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")])
+        rows.append([InlineKeyboardButton("No registered chats found", callback_data="owner:dashboard" if owner_all and user_id == OWNER_ID else "menu:home")])
+    rows.append([InlineKeyboardButton("🔙 Owner Dashboard" if owner_all and user_id == OWNER_ID else "🔙 Main Menu",
+                                      callback_data="owner:dashboard" if owner_all and user_id == OWNER_ID else "menu:home")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -844,7 +860,7 @@ async def show_main_menu(update, context):
     if row:
         start_text = row["message"]
     rows = [[InlineKeyboardButton(b["text"], url=b["url"])] for b in buttons]
-    rows.extend(main_keyboard(bot.username).inline_keyboard)
+    rows.extend(main_keyboard(bot.username, update.effective_user.id if update.effective_user else None).inline_keyboard)
     await update.effective_message.reply_text(start_text, reply_markup=InlineKeyboardMarkup(rows))
 
 
@@ -1997,7 +2013,7 @@ async def menu_callback(update, context):
         bot = await context.bot.get_me()
         await query.edit_message_text(
             "🤖 Teach Guru Filter Bot\n\nSelect a group or channel to manage.",
-            reply_markup=main_keyboard(bot.username),
+            reply_markup=main_keyboard(bot.username, query.from_user.id),
         )
     elif query.data == "menu:groups":
         keyboard = await chat_selection_keyboard("group", query.from_user.id, context)
@@ -2005,6 +2021,19 @@ async def menu_callback(update, context):
     elif query.data == "menu:channels":
         keyboard = await chat_selection_keyboard("channel", query.from_user.id, context)
         await query.edit_message_text("📢 Select a Channel:", reply_markup=keyboard)
+    elif query.data == "owner:dashboard":
+        if query.from_user.id != OWNER_ID:
+            await query.edit_message_text("❌ Owner access only.")
+            return
+        await query.edit_message_text("👑 OWNER DASHBOARD\nManage all registered groups and channels.", reply_markup=owner_dashboard_keyboard())
+    elif query.data in ("owner:allgroups", "owner:allchannels"):
+        if query.from_user.id != OWNER_ID:
+            await query.edit_message_text("❌ Owner access only.")
+            return
+        kind = "group" if query.data.endswith("allgroups") else "channel"
+        keyboard = await chat_selection_keyboard(kind, query.from_user.id, context, owner_all=True)
+        heading = "🌐 ALL REGISTERED GROUPS" if kind == "group" else "🌐 ALL REGISTERED CHANNELS"
+        await query.edit_message_text(heading + ":", reply_markup=keyboard)
     elif query.data == "menu:help":
         await query.edit_message_text(HELP_TEXT, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")]]))
 
@@ -2023,7 +2052,7 @@ async def choose_chat_callback(update, context):
     if not row:
         await query.edit_message_text("❌ Chat not found or bot is not admin there.")
         return
-    if not await is_admin(context, chat_id, user_id):
+    if user_id != OWNER_ID and not await is_admin(context, chat_id, user_id):
         await query.edit_message_text("❌ You are not recognized as an administrator of this chat. Anonymous admin actions cannot be verified by Telegram.")
         return
     if not await is_bot_admin(context, chat_id):
