@@ -709,10 +709,7 @@ def main_keyboard(bot_username=""):
 
 def dashboard_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔎 Text Filters", callback_data="feature:text"),
-         InlineKeyboardButton("🔘 Button Filters", callback_data="feature:button")],
-        [InlineKeyboardButton("🎬 Media Filters", callback_data="feature:media")],
-        [InlineKeyboardButton("👁 Filters Preview", callback_data="feature:preview")],
+        [InlineKeyboardButton("🗂 Filters", callback_data="feature:filters")],
         [InlineKeyboardButton("👋 Welcome Settings", callback_data="feature:welcome")],
         [InlineKeyboardButton("⚙️ Group Settings", callback_data="feature:settings"),
          InlineKeyboardButton("⚙️ Personal Commands", callback_data="feature:personal")],
@@ -1868,7 +1865,15 @@ async def feature_callback(update, context):
         await query.edit_message_text("⚠️ Bot must be administrator.")
         return
     feature = query.data.split(":", 1)[1]
-    if feature == "preview":
+    if feature == "filters":
+        await query.edit_message_text("🗂 FILTERS\n\nChoose a filter section:", reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔎 Text Filters", callback_data="feature:text")],
+            [InlineKeyboardButton("🔘 Button Filters", callback_data="feature:button")],
+            [InlineKeyboardButton("🎬 Media Filters", callback_data="feature:media")],
+            [InlineKeyboardButton("👁 Filters Preview", callback_data="feature:preview")],
+            [InlineKeyboardButton("🔙 Back to Dashboard", callback_data="menu:dashboard")],
+        ]))
+    elif feature == "preview":
         await query.edit_message_text(
             build_filters_preview(chat_id),
             reply_markup=filters_preview_keyboard(),
