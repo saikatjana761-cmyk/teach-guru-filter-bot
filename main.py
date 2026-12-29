@@ -3179,7 +3179,7 @@ def register_handlers(application):
     application.add_handler(CallbackQueryHandler(personal_callback, pattern=r"^personal:"))
     application.add_handler(CallbackQueryHandler(dashboard_callback, pattern=r"^menu:dashboard$"))
     application.add_handler(CallbackQueryHandler(feature_callback, pattern=r"^feature:"))
-    application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
+    application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^(menu:|owner:)"))
 
     # Chat lifecycle and group message listeners
     application.add_handler(ChatMemberHandler(my_chat_member_update, ChatMemberHandler.MY_CHAT_MEMBER))
