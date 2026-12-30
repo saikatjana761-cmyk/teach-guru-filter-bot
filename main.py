@@ -2488,7 +2488,7 @@ async def prompt_callback(update, context):
         context.user_data.pop("v7_state", None)
         chat_id = state.get("chat_id") or get_user_selection(query.from_user.id)
         if chat_id:
-            await query.edit_message_text("👋 WELCOME SETTINGS", reply_markup=welcome_settings_keyboard(chat_id))
+            await query.edit_message_text("✏️ WELCOME EDITOR", reply_markup=welcome_editor_keyboard(chat_id))
         else:
             await query.edit_message_text("Cancelled.", reply_markup=main_keyboard())
     elif action == "prompt:cancel" or action == "bt_remove":
@@ -2502,7 +2502,7 @@ async def prompt_callback(update, context):
             with db() as conn:
                 conn.execute("DELETE FROM welcome_media WHERE chat_id=?", (state["chat_id"],))
         context.user_data.pop("v7_state", None)
-        await query.edit_message_text("🚫 Saved welcome content removed.")
+        await query.edit_message_text("🚫 Saved welcome content removed.", reply_markup=welcome_editor_keyboard(state["chat_id"]) if state and state.get("chat_id") else main_keyboard())
 
 
 # ============================================================
