@@ -2721,53 +2721,53 @@ async def conversation_input(update, context):
     # Button builder wizard stages.
     wizard = context.user_data.get("v7_button")
     if wizard:
-    wizard_chat_id = wizard.get("chat_id")
-    if (
-        not wizard_chat_id
-        or not await is_admin(context, wizard_chat_id, user.id)
-        or not await is_bot_admin(context, wizard_chat_id)
-    ):
-        context.user_data.pop("v7_button", None)
-        await message.reply_text("❌ Button setup stopped: admin access to the selected group/channel is required.")
-        return
-    stage = wizard.get("stage")
-    values = wizard["values"]
-    if stage == "name":
-        if not message.text or not message.text.strip():
-            await message.reply_text("Button name cannot be empty.")
+        wizard_chat_id = wizard.get("chat_id")
+        if (
+            not wizard_chat_id
+            or not await is_admin(context, wizard_chat_id, user.id)
+            or not await is_bot_admin(context, wizard_chat_id)
+        ):
+            context.user_data.pop("v7_button", None)
+            await message.reply_text("❌ Button setup stopped: admin access to the selected group/channel is required.")
             return
-        values["name"] = message.text.strip()
-        wizard["stage"] = "data"
-        kind = values.get("type")
-        if kind == "delete":
+        stage = wizard.get("stage")
+        values = wizard["values"]
+        if stage == "name":
+            if not message.text or not message.text.strip():
+                await message.reply_text("Button name cannot be empty.")
+                return
+            values["name"] = message.text.strip()
+            wizard["stage"] = "data"
+            kind = values.get("type")
+            if kind == "delete":
+                wizard["stage"] = "color"
+                await ask_button_field(message, wizard)
+            else:
+                await ask_button_field(message, wizard)
+            return
+        if stage == "data":
+            if not message.text:
+                await message.reply_text("Please send the required button text or URL.")
+                return
+            data = message.text.strip()
+            kind = values.get("type")
+            if kind == "link" and not re.match(r"^https?://", data, re.I):
+                await message.reply_text("URL must start with http:// or https://")
+                return
+            if kind == "copy" and not 1 <= len(data) <= 256:
+                await message.reply_text("Copy text must contain 1–256 characters.")
+                return
+            values["data"] = data
             wizard["stage"] = "color"
             await ask_button_field(message, wizard)
-        else:
-            await ask_button_field(message, wizard)
-        return
-    if stage == "data":
-        if not message.text:
-            await message.reply_text("Please send the required button text or URL.")
             return
-        data = message.text.strip()
-        kind = values.get("type")
-        if kind == "link" and not re.match(r"^https?://", data, re.I):
-            await message.reply_text("URL must start with http:// or https://")
-            return
-        if kind == "copy" and not 1 <= len(data) <= 256:
-            await message.reply_text("Copy text must contain 1–256 characters.")
-            return
-        values["data"] = data
-        wizard["stage"] = "color"
-        await ask_button_field(message, wizard)
-        return
     # Dynamic personal commands if a matching command is set.
     if message.text and message.text.startswith("/"):
     command = message.text.split()[0].lstrip("/").split("@")[0].lower()
-    with db() as conn:
-        row = conn.execute("SELECT reply FROM personal_commands WHERE user_id=? AND command=?", (user.id, command)).fetchone()
-    if row:
-        await message.reply_text(row["reply"])
+        with db() as conn:
+            row = conn.execute("SELECT reply FROM personal_commands WHERE user_id=? AND command=?", (user.id, command)).fetchone()
+        if row:
+            await message.reply_text(row["reply"])
 
 
 # ============================================================
