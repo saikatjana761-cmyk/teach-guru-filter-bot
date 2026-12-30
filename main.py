@@ -2763,7 +2763,7 @@ async def conversation_input(update, context):
             return
     # Dynamic personal commands if a matching command is set.
     if message.text and message.text.startswith("/"):
-    command = message.text.split()[0].lstrip("/").split("@")[0].lower()
+        command = message.text.split()[0].lstrip("/").split("@")[0].lower()
         with db() as conn:
             row = conn.execute("SELECT reply FROM personal_commands WHERE user_id=? AND command=?", (user.id, command)).fetchone()
         if row:
