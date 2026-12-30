@@ -497,8 +497,8 @@ def main_keyboard(bot_username="", user_id=None):
         [InlineKeyboardButton("➕ Add me to a Group", url=add_url),
          InlineKeyboardButton("➕ Add me to a Channel", url=channel_url)],
         [InlineKeyboardButton("👥 Select Group", callback_data="menu:groups"),
-         InlineKeyboardButton("📢 Select Channel", callback_data="menu:channels")],
-        [InlineKeyboardButton("⚡ Auto Filters", callback_data="menu:autofilters")],
+         InlineKeyboardButton("📢 Select Channel", callback_data="menu:channels"),
+         InlineKeyboardButton("⚡ Auto Filters", callback_data="menu:autofilters")],
     ]
     if user_id == OWNER_ID:
         rows.append([InlineKeyboardButton("👑 Owner Dashboard", callback_data="owner:dashboard")])
@@ -1277,7 +1277,7 @@ async def list_media_filters(update, context):
 def keyword_tokens(value):
     value = (value or "").lower()
     value = value.replace("আইডি", " id ").replace("आईडी", " id ").replace("آئی ڈی", " id ")
-    return re.findall(r"[a-z0-9_]+|[\\u0980-\\u09ff]+|[\\u0900-\\u097f]+", value)
+    return re.findall(r"[a-z0-9_]+|[\u0980-\u09ff]+|[\u0900-\u097f]+", value)
 
 
 def phrase_occurs(keyword, message_text):
