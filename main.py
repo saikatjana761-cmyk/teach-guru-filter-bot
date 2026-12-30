@@ -498,6 +498,7 @@ def main_keyboard(bot_username="", user_id=None):
          InlineKeyboardButton("➕ Add me to a Channel", url=channel_url)],
         [InlineKeyboardButton("👥 Select Group", callback_data="menu:groups"),
          InlineKeyboardButton("📢 Select Channel", callback_data="menu:channels")],
+        [InlineKeyboardButton("⚡ Auto Filters", callback_data="menu:autofilters")],
     ]
     if user_id == OWNER_ID:
         rows.append([InlineKeyboardButton("👑 Owner Dashboard", callback_data="owner:dashboard")])
@@ -630,11 +631,12 @@ def welcome_editor_keyboard(chat_id):
     ])
 
 
-def prompt_keyboard(remove_callback="prompt:remove", cancel_callback="prompt:cancel"):
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton("🚫 Remove message", callback_data=remove_callback),
-        InlineKeyboardButton("❌ Cancel", callback_data=cancel_callback),
-    ]])
+def prompt_keyboard(remove_callback="prompt:remove", cancel_callback="prompt:cancel", back_callback="prompt:back"):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🚫 Remove message", callback_data=remove_callback),
+         InlineKeyboardButton("❌ Cancel", callback_data=cancel_callback)],
+        [InlineKeyboardButton("🔙 Back", callback_data=back_callback)],
+    ])
 
 
 async def show_main_menu(update, context):
@@ -1272,55 +1274,80 @@ async def list_media_filters(update, context):
 # AUTO FILTER & GROUP SETTINGS
 # ============================================================
 
+def keyword_tokens(value):
+    value = (value or "").lower()
+    value = value.replace("আইডি", " id ").replace("आईडी", " id ").replace("آئی ڈی", " id ")
+    return re.findall(r"[a-z0-9_]+|[\\u0980-\\u09ff]+|[\\u0900-\\u097f]+", value)
+
+
+def phrase_occurs(keyword, message_text):
+    wanted = keyword_tokens(keyword)
+    actual = keyword_tokens(message_text)
+    if not wanted or len(wanted) > len(actual):
+        return False
+    size = len(wanted)
+    return any(actual[i:i + size] == wanted for i in range(len(actual) - size + 1))
+
+
 async def auto_filter_handler(update, context):
     message, chat = update.effective_message, update.effective_chat
     if not message or not chat or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP) or not message.text:
         return
     if not get_setting(chat.id, "auto_filter", 1):
         return
-    # Match complete phrases as well as single-word keywords.
-    # Collapse repeated whitespace so "ID   STICK" matches "id stick".
-    key = " ".join(message.text.strip().lower().split())
-    if key.startswith("/"):
-        key = key.split()[0].split("@")[0].lstrip("/").lower()
-    if not key:
-        return
-    # Auto-enabled groups always read filters from the single master group.
-    # The ON/OFF setting remains local to the group receiving the message.
     source_chat_id = MASTER_FILTER_GROUP_ID
     with db() as conn:
-        alias_row = conn.execute("SELECT keyword FROM button_filter_aliases WHERE chat_id=? AND alias=?", (source_chat_id, key)).fetchone()
-        if alias_row:
-            key = alias_row["keyword"]
-        text_row = conn.execute("SELECT reply_text FROM text_filters WHERE chat_id=? AND keyword=?", (source_chat_id, key)).fetchone()
-        btn_row = conn.execute("SELECT * FROM button_filters WHERE chat_id=? AND keyword=?", (source_chat_id, key)).fetchone()
-        media_row = conn.execute("SELECT * FROM media_filters WHERE chat_id=? AND keyword=?", (source_chat_id, key)).fetchone()
-    if text_row:
-        await message.reply_text(text_row["reply_text"])
+        text_rows = conn.execute("SELECT keyword, reply_text FROM text_filters WHERE chat_id=?", (source_chat_id,)).fetchall()
+        button_rows = conn.execute("SELECT * FROM button_filters WHERE chat_id=?", (source_chat_id,)).fetchall()
+        media_rows = conn.execute("SELECT * FROM media_filters WHERE chat_id=?", (source_chat_id,)).fetchall()
+        alias_rows = conn.execute("SELECT alias, keyword FROM button_filter_aliases WHERE chat_id=?", (source_chat_id,)).fetchall()
+
+    candidates = []
+    for row in text_rows:
+        if phrase_occurs(row["keyword"], message.text):
+            candidates.append((len(keyword_tokens(row["keyword"])), "text", row))
+    for row in button_rows:
+        if phrase_occurs(row["keyword"], message.text):
+            candidates.append((len(keyword_tokens(row["keyword"])), "button", row))
+    for row in media_rows:
+        if phrase_occurs(row["keyword"], message.text):
+            candidates.append((len(keyword_tokens(row["keyword"])), "media", row))
+    for alias in alias_rows:
+        if phrase_occurs(alias["alias"], message.text):
+            canonical = alias["keyword"]
+            for row in button_rows:
+                if row["keyword"] == canonical:
+                    candidates.append((len(keyword_tokens(alias["alias"])), "button", row))
+
+    if not candidates:
         return
-    if btn_row:
+    # Prefer the most specific/longest matching keyword, e.g. "ID STICK" over "ID".
+    _, kind, matched = max(candidates, key=lambda item: item[0])
+    if kind == "text":
+        await message.reply_text(matched["reply_text"])
+    elif kind == "button":
+        key = matched["keyword"]
         buttons = load_buttons("button_filter_buttons", source_chat_id, key)
-        if not buttons and btn_row["button_text"] and btn_row["button_url"]:
-            await message.reply_text(btn_row["reply_text"] or "", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(btn_row["button_text"], url=btn_row["button_url"])]]))
+        if not buttons and matched["button_text"] and matched["button_url"]:
+            markup = InlineKeyboardMarkup([[InlineKeyboardButton(matched["button_text"], url=matched["button_url"])]] )
         else:
-            await message.reply_text(btn_row["reply_text"] or "", reply_markup=buttons_markup(buttons, "fb"))
-        return
-    if not media_row:
-        return
-    kind, fid = media_row["media_type"], media_row["file_id"]
-    caption = media_row["caption"] or None
-    if kind == "photo":
-        await message.reply_photo(fid, caption=caption)
-    elif kind == "video":
-        await message.reply_video(fid, caption=caption)
-    elif kind == "document":
-        await message.reply_document(fid, caption=caption)
-    elif kind == "animation":
-        await message.reply_animation(fid, caption=caption)
-    elif kind == "audio":
-        await message.reply_audio(fid, caption=caption)
-    elif kind == "voice":
-        await message.reply_voice(fid)
+            markup = buttons_markup(buttons, "fb")
+        await message.reply_text(matched["reply_text"] or "", reply_markup=markup)
+    else:
+        media_type, file_id = matched["media_type"], matched["file_id"]
+        caption = matched["caption"] or None
+        if media_type == "photo":
+            await message.reply_photo(file_id, caption=caption)
+        elif media_type == "video":
+            await message.reply_video(file_id, caption=caption)
+        elif media_type == "document":
+            await message.reply_document(file_id, caption=caption)
+        elif media_type == "animation":
+            await message.reply_animation(file_id, caption=caption)
+        elif media_type == "audio":
+            await message.reply_audio(file_id, caption=caption)
+        elif media_type == "voice":
+            await message.reply_voice(file_id)
 
 
 async def auto_command(update, context):
@@ -1744,6 +1771,8 @@ async def menu_callback(update, context):
     elif query.data == "menu:channels":
         keyboard = await chat_selection_keyboard("channel", query.from_user.id, context)
         await query.edit_message_text("📢 Select a Channel:", reply_markup=keyboard)
+    elif query.data == "menu:autofilters":
+        await query.edit_message_text("⚡ AUTO FILTERS\n\nThis section is reserved for the upcoming Auto Filters feature.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")]]))
     elif query.data == "owner:dashboard":
         if query.from_user.id != OWNER_ID:
             await query.edit_message_text("❌ Owner access only.")
@@ -1819,6 +1848,7 @@ async def feature_callback(update, context):
             [InlineKeyboardButton("🔎 Text Filters", callback_data="feature:text")],
             [InlineKeyboardButton("🔘 Button Filters", callback_data="feature:button")],
             [InlineKeyboardButton("🎬 Media Filters", callback_data="feature:media")],
+            [InlineKeyboardButton("🔎 Check Filters", callback_data="feature:preview")],
             [InlineKeyboardButton("👁 Filters Preview", callback_data="feature:preview")],
             [InlineKeyboardButton("🔙 Back to Dashboard", callback_data="menu:dashboard")],
         ]))
@@ -2453,9 +2483,17 @@ async def prompt_callback(update, context):
     await query.answer()
     action = query.data
     state = context.user_data.get("v7_state")
-    if action == "prompt:cancel" or action == "bt_remove":
+    if action == "prompt:back":
+        state = context.user_data.get("v7_state") or {}
         context.user_data.pop("v7_state", None)
-        await query.edit_message_text("❌ Cancelled.")
+        chat_id = state.get("chat_id") or get_user_selection(query.from_user.id)
+        if chat_id:
+            await query.edit_message_text("👋 WELCOME SETTINGS", reply_markup=welcome_settings_keyboard(chat_id))
+        else:
+            await query.edit_message_text("Cancelled.", reply_markup=main_keyboard())
+    elif action == "prompt:cancel" or action == "bt_remove":
+        context.user_data.pop("v7_state", None)
+        await query.edit_message_text("❌ Cancelled.", reply_markup=welcome_editor_keyboard(get_user_selection(query.from_user.id)) if get_user_selection(query.from_user.id) else main_keyboard())
     elif action == "prompt:remove":
         if state and state.get("kind") == "welcome_text":
             with db() as conn:
@@ -2477,254 +2515,259 @@ async def conversation_input(update, context):
     chat = update.effective_chat
     if not message or not user or not chat or chat.type != ChatType.PRIVATE:
         return
+    state = context.user_data.get("v7_state")
+    if not state:
+        return
+    kind = state.get("kind")
+    chat_id = state.get("chat_id")
 
-        if kind == "personal_add":
-            if not message.text or "|" not in message.text:
-                await message.reply_text("Use: command | reply message")
-                return
-            command, reply = [part.strip() for part in message.text.split("|", 1)]
-            command = command.lstrip("/").split()[0].lower() if command else ""
-            reserved = {
-                "start", "help", "guide", "panel", "cancel", "add", "del", "filters",
-                "addbutton", "delbutton", "listbuttons", "addmedia", "delmedia", "listmedia",
-                "auto", "stats", "welcome", "setwelcome", "showwelcome", "addwelcomebutton",
-                "delwelcomebuttons", "antispam", "setrules", "setpersonal", "delpersonal",
-                "listpersonal", "broadcast", "setstart", "addstartbutton",
-                "delstartbutton", "startbuttons", "movestartbutton",
-            }
-            if not re.fullmatch(r"[a-z0-9_]{2,32}", command) or not reply or command in reserved:
-                await message.reply_text("Invalid command, empty reply, or command name is already used by the bot.")
-                return
-            with db() as conn:
-                conn.execute(
-                    "INSERT INTO personal_commands(user_id,command,reply) VALUES(?,?,?) "
-                    "ON CONFLICT(user_id,command) DO UPDATE SET reply=excluded.reply",
-                    (user.id, command, reply),
-                )
-            context.user_data.pop("v7_state", None)
-            await message.reply_text(
-                f"✅ Personal command /{command} saved. Test it by sending /{command} here."
+    if kind == "personal_add":
+        if not message.text or "|" not in message.text:
+            await message.reply_text("Use: command | reply message")
+            return
+        command, reply = [part.strip() for part in message.text.split("|", 1)]
+        command = command.lstrip("/").split()[0].lower() if command else ""
+        reserved = {
+            "start", "help", "guide", "panel", "cancel", "add", "del", "filters",
+            "addbutton", "delbutton", "listbuttons", "addmedia", "delmedia", "listmedia",
+            "auto", "stats", "welcome", "setwelcome", "showwelcome", "addwelcomebutton",
+            "delwelcomebuttons", "antispam", "setrules", "setpersonal", "delpersonal",
+            "listpersonal", "broadcast", "setstart", "addstartbutton",
+            "delstartbutton", "startbuttons", "movestartbutton",
+        }
+        if not re.fullmatch(r"[a-z0-9_]{2,32}", command) or not reply or command in reserved:
+            await message.reply_text("Invalid command, empty reply, or command name is already used by the bot.")
+            return
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO personal_commands(user_id,command,reply) VALUES(?,?,?) "
+                "ON CONFLICT(user_id,command) DO UPDATE SET reply=excluded.reply",
+                (user.id, command, reply),
             )
-            return
+        context.user_data.pop("v7_state", None)
+        await message.reply_text(
+            f"✅ Personal command /{command} saved. Test it by sending /{command} here."
+        )
+        return
 
-        if kind == "personal_delete":
-            command = message.text.strip().lstrip("/").split()[0].lower() if message.text else ""
-            if not re.fullmatch(r"[a-z0-9_]{2,32}", command):
-                await message.reply_text("Send a valid command name.")
-                return
-            with db() as conn:
-                cur = conn.execute(
-                    "DELETE FROM personal_commands WHERE user_id=? AND command=?",
-                    (user.id, command),
-                )
-            context.user_data.pop("v7_state", None)
-            await message.reply_text("✅ Personal command deleted." if cur.rowcount else "Command not found.")
+    if kind == "personal_delete":
+        command = message.text.strip().lstrip("/").split()[0].lower() if message.text else ""
+        if not re.fullmatch(r"[a-z0-9_]{2,32}", command):
+            await message.reply_text("Send a valid command name.")
             return
+        with db() as conn:
+            cur = conn.execute(
+                "DELETE FROM personal_commands WHERE user_id=? AND command=?",
+                (user.id, command),
+            )
+        context.user_data.pop("v7_state", None)
+        await message.reply_text("✅ Personal command deleted." if cur.rowcount else "Command not found.")
+        return
 
-        if kind == "welcome_text":
-            if not message.text:
-                await message.reply_text("Please send the welcome text.")
-                return
-            with db() as conn:
-                conn.execute("INSERT INTO welcome_messages(chat_id,message) VALUES(?,?) ON CONFLICT(chat_id) DO UPDATE SET message=excluded.message", (chat_id, message.text))
-            context.user_data.pop("v7_state", None)
-            await message.reply_text("✅ Welcome text saved.", reply_markup=welcome_editor_keyboard(chat_id))
+    if kind == "welcome_text":
+        if not message.text:
+            await message.reply_text("Please send the welcome text.")
             return
-        if kind == "welcome_media":
-            media_type, file_id = None, None
-            if message.photo:
-                media_type, file_id = "photo", message.photo[-1].file_id
-            elif message.video:
-                media_type, file_id = "video", message.video.file_id
-            elif message.document:
-                media_type, file_id = "document", message.document.file_id
-            elif message.animation:
-                media_type, file_id = "animation", message.animation.file_id
-            elif message.sticker:
-                media_type, file_id = "sticker", message.sticker.file_id
-            if not file_id:
-                await message.reply_text("Send a photo, video, document, animation or sticker.")
-                return
-            with db() as conn:
-                conn.execute("INSERT INTO welcome_media(chat_id,media_type,file_id,caption) VALUES(?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET media_type=excluded.media_type,file_id=excluded.file_id,caption=excluded.caption", (chat_id, media_type, file_id, message.caption or ""))
-            context.user_data.pop("v7_state", None)
-            await message.reply_text("✅ Welcome media saved.", reply_markup=welcome_editor_keyboard(chat_id))
+        with db() as conn:
+            conn.execute("INSERT INTO welcome_messages(chat_id,message) VALUES(?,?) ON CONFLICT(chat_id) DO UPDATE SET message=excluded.message", (chat_id, message.text))
+        context.user_data.pop("v7_state", None)
+        await message.reply_text("✅ Welcome text saved.", reply_markup=welcome_editor_keyboard(chat_id))
+        return
+    if kind == "welcome_media":
+        media_type, file_id = None, None
+        if message.photo:
+            media_type, file_id = "photo", message.photo[-1].file_id
+        elif message.video:
+            media_type, file_id = "video", message.video.file_id
+        elif message.document:
+            media_type, file_id = "document", message.document.file_id
+        elif message.animation:
+            media_type, file_id = "animation", message.animation.file_id
+        elif message.sticker:
+            media_type, file_id = "sticker", message.sticker.file_id
+        if not file_id:
+            await message.reply_text("Send a photo, video, document, animation or sticker.")
             return
-        if kind == "welcome_custom_buttons":
-            if not message.text:
-                await message.reply_text("Please send button configuration as text.")
-                return
-            await save_custom_button_lines(chat_id, message.text)
-            context.user_data.pop("v7_state", None)
-            await message.reply_text("✅ Welcome buttons saved.", reply_markup=welcome_editor_keyboard(chat_id))
+        with db() as conn:
+            conn.execute("INSERT INTO welcome_media(chat_id,media_type,file_id,caption) VALUES(?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET media_type=excluded.media_type,file_id=excluded.file_id,caption=excluded.caption", (chat_id, media_type, file_id, message.caption or ""))
+        context.user_data.pop("v7_state", None)
+        await message.reply_text("✅ Welcome media saved.", reply_markup=welcome_editor_keyboard(chat_id))
+        return
+    if kind == "welcome_custom_buttons":
+        if not message.text:
+            await message.reply_text("Please send button configuration as text.")
             return
-        if kind == "button_filter_repair_keyword":
-            canonical = " ".join((message.text or "").strip().lower().lstrip("/").split())
-            if not canonical or len(canonical) > 64 or not re.fullmatch(r"[a-z0-9_]+(?: [a-z0-9_]+)*", canonical):
-                await message.reply_text("Invalid keyword. Use letters, numbers, underscores and spaces. Example: ID STICK")
+        await save_custom_button_lines(chat_id, message.text)
+        context.user_data.pop("v7_state", None)
+        await message.reply_text("✅ Welcome buttons saved.", reply_markup=welcome_editor_keyboard(chat_id))
+        return
+    if kind == "button_filter_repair_keyword":
+        canonical = " ".join((message.text or "").strip().lower().lstrip("/").split())
+        if not canonical or len(canonical) > 64 or not re.fullmatch(r"[a-z0-9_]+(?: [a-z0-9_]+)*", canonical):
+            await message.reply_text("Invalid keyword. Use letters, numbers, underscores and spaces. Example: ID STICK")
+            return
+        filter_id = state.get("filter_id")
+        with db() as conn:
+            duplicate = conn.execute(
+                "SELECT id FROM button_filters WHERE chat_id=? AND LOWER(TRIM(keyword))=? AND id<>?",
+                (chat_id, canonical, filter_id),
+            ).fetchone()
+            if duplicate:
+                await message.reply_text("That keyword is already used by another button filter. Choose a different keyword.")
                 return
-            filter_id = state.get("filter_id")
-            with db() as conn:
-                duplicate = conn.execute(
-                    "SELECT id FROM button_filters WHERE chat_id=? AND LOWER(TRIM(keyword))=? AND id<>?",
-                    (chat_id, canonical, filter_id),
+            conn.execute(
+                "UPDATE button_filters SET keyword=? WHERE id=? AND chat_id=?",
+                (canonical, filter_id, chat_id),
+            )
+            conn.execute(
+                "UPDATE button_filter_buttons SET keyword=? WHERE chat_id=? AND TRIM(COALESCE(keyword,''))=''",
+                (canonical, chat_id),
+            )
+        context.user_data.pop("v7_state", None)
+        await message.reply_text(
+            f"✅ Blank filter repaired. Keyword: {canonical}\nExisting reply and buttons were preserved. Test it in the group.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👁 View Filters Preview", callback_data="feature:preview")],
+                                               [InlineKeyboardButton("🔙 Button Filters", callback_data="feature:button")]]),
+        )
+        return
+
+    if kind == "button_filter_aliases":
+        raw = message.text or ""
+        aliases = [" ".join(part.strip().lower().lstrip("/").split()) for part in raw.split(",") if part.strip()]
+        aliases = list(dict.fromkeys(aliases))
+        valid = re.compile(r"[a-z0-9_]+(?: [a-z0-9_]+)*")
+        if not aliases or any(len(alias) > 64 or not valid.fullmatch(alias) for alias in aliases):
+            await message.reply_text("Send valid keywords separated by commas. Use letters, numbers, underscores and spaces only. Example: mice, system, id stick")
+            return
+        canonical = " ".join(state.get("keyword", "").lower().split())
+        added, skipped = [], []
+        with db() as conn:
+            for alias in aliases:
+                if alias == canonical:
+                    skipped.append(alias)
+                    continue
+                existing = conn.execute(
+                    "SELECT keyword FROM button_filter_aliases WHERE chat_id=? AND alias=?",
+                    (chat_id, alias),
                 ).fetchone()
-                if duplicate:
-                    await message.reply_text("That keyword is already used by another button filter. Choose a different keyword.")
-                    return
+                canonical_exists = conn.execute(
+                    "SELECT keyword FROM button_filters WHERE chat_id=? AND keyword=?",
+                    (chat_id, alias),
+                ).fetchone()
+                if existing or canonical_exists:
+                    skipped.append(alias)
+                    continue
                 conn.execute(
-                    "UPDATE button_filters SET keyword=? WHERE id=? AND chat_id=?",
-                    (canonical, filter_id, chat_id),
+                    "INSERT OR IGNORE INTO button_filter_aliases(chat_id,alias,keyword) VALUES(?,?,?)",
+                    (chat_id, alias, canonical),
                 )
-                conn.execute(
-                    "UPDATE button_filter_buttons SET keyword=? WHERE chat_id=? AND TRIM(COALESCE(keyword,''))=''",
-                    (canonical, chat_id),
-                )
-            context.user_data.pop("v7_state", None)
-            await message.reply_text(
-                f"✅ Blank filter repaired. Keyword: {canonical}\nExisting reply and buttons were preserved. Test it in the group.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👁 View Filters Preview", callback_data="feature:preview")],
-                                                   [InlineKeyboardButton("🔙 Button Filters", callback_data="feature:button")]]),
-            )
-            return
+                added.append(alias)
+        context.user_data.pop("v7_state", None)
+        result = "✅ Added keywords: " + (", ".join(added) if added else "none")
+        if skipped:
+            result += "\n⚠️ Already used or duplicate: " + ", ".join(skipped)
+        result += f"\n\nAll keywords now use the same reply and buttons as '{canonical}'."
+        await message.reply_text(result, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Button Filters", callback_data="feature:button")]]))
+        return
 
-        if kind == "button_filter_aliases":
-            raw = message.text or ""
-            aliases = [" ".join(part.strip().lower().lstrip("/").split()) for part in raw.split(",") if part.strip()]
-            aliases = list(dict.fromkeys(aliases))
-            valid = re.compile(r"[a-z0-9_]+(?: [a-z0-9_]+)*")
-            if not aliases or any(len(alias) > 64 or not valid.fullmatch(alias) for alias in aliases):
-                await message.reply_text("Send valid keywords separated by commas. Use letters, numbers, underscores and spaces only. Example: mice, system, id stick")
-                return
-            canonical = " ".join(state.get("keyword", "").lower().split())
-            added, skipped = [], []
-            with db() as conn:
-                for alias in aliases:
-                    if alias == canonical:
-                        skipped.append(alias)
-                        continue
-                    existing = conn.execute(
-                        "SELECT keyword FROM button_filter_aliases WHERE chat_id=? AND alias=?",
-                        (chat_id, alias),
-                    ).fetchone()
-                    canonical_exists = conn.execute(
-                        "SELECT keyword FROM button_filters WHERE chat_id=? AND keyword=?",
-                        (chat_id, alias),
-                    ).fetchone()
-                    if existing or canonical_exists:
-                        skipped.append(alias)
-                        continue
-                    conn.execute(
-                        "INSERT OR IGNORE INTO button_filter_aliases(chat_id,alias,keyword) VALUES(?,?,?)",
-                        (chat_id, alias, canonical),
-                    )
-                    added.append(alias)
-            context.user_data.pop("v7_state", None)
-            result = "✅ Added keywords: " + (", ".join(added) if added else "none")
-            if skipped:
-                result += "\n⚠️ Already used or duplicate: " + ", ".join(skipped)
-            result += f"\n\nAll keywords now use the same reply and buttons as '{canonical}'."
-            await message.reply_text(result, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Button Filters", callback_data="feature:button")]]))
+    if kind == "button_filter_keyword":
+        keyword = message.text.strip() if message.text else ""
+        if not keyword:
+            await message.reply_text("Keyword cannot be empty. Send the keyword first.")
             return
-
-        if kind == "button_filter_keyword":
-            keyword = message.text.strip() if message.text else ""
-            if not keyword:
-                await message.reply_text("Keyword cannot be empty. Send the keyword first.")
-                return
-            state["kind"] = "button_filter_reply"
-            aliases = [" ".join(part.strip().lower().lstrip("/").split()) for part in keyword.split(",") if part.strip()]
-            aliases = list(dict.fromkeys(aliases))
-            valid = re.compile(r"[a-z0-9_]+(?: [a-z0-9_]+)*")
-            if not aliases or any(len(alias) > 64 or not valid.fullmatch(alias) for alias in aliases):
-                await message.reply_text("Use valid keywords separated by commas, e.g. mic, mike or id stick. Letters, numbers, underscores and spaces only.")
-                state["kind"] = "button_filter_keyword"
-                return
-            state["keyword"] = aliases[0]
-            state["aliases"] = aliases
-            await message.reply_text(
-                "Step 2/2 — Now send the reply message for all keywords: " + ", ".join(aliases),
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel"),
-                    InlineKeyboardButton("🔙 Back", callback_data="bt_back"),
-                ]]),
-            )
+        state["kind"] = "button_filter_reply"
+        aliases = [" ".join(part.strip().lower().lstrip("/").split()) for part in keyword.split(",") if part.strip()]
+        aliases = list(dict.fromkeys(aliases))
+        valid = re.compile(r"[a-z0-9_]+(?: [a-z0-9_]+)*")
+        if not aliases or any(len(alias) > 64 or not valid.fullmatch(alias) for alias in aliases):
+            await message.reply_text("Use valid keywords separated by commas, e.g. mic, mike or id stick. Letters, numbers, underscores and spaces only.")
+            state["kind"] = "button_filter_keyword"
             return
-        if kind == "button_filter_reply":
-            reply_text = message.text.strip() if message.text else ""
-            if not reply_text:
-                await message.reply_text("Reply message cannot be empty. Send the reply message.")
-                return
-            keyword = state.get("keyword", "").strip().lower()
-            aliases = state.get("aliases", [keyword])
-            context.user_data.pop("v7_state", None)
-            start_button_wizard(context, "filter", chat_id, keyword, reply_text)
-            context.user_data["v7_button"]["aliases"] = aliases
-            await message.reply_text(
-                "✅ Keyword and reply message received.\n\nChoose the button type:",
-                reply_markup=button_type_keyboard("filter"),
-            )
+        state["keyword"] = aliases[0]
+        state["aliases"] = aliases
+        await message.reply_text(
+            "Step 2/2 — Now send the reply message for all keywords: " + ", ".join(aliases),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("❌ Cancel", callback_data="bt_cancel"),
+                InlineKeyboardButton("🔙 Back", callback_data="bt_back"),
+            ]]),
+        )
+        return
+    if kind == "button_filter_reply":
+        reply_text = message.text.strip() if message.text else ""
+        if not reply_text:
+            await message.reply_text("Reply message cannot be empty. Send the reply message.")
             return
-        if kind == "group_rules":
-            if not message.text:
-                await message.reply_text("Send group rules as text.")
-                return
-            with db() as conn:
-                conn.execute("INSERT INTO chat_rules(chat_id,rules) VALUES(?,?) ON CONFLICT(chat_id) DO UPDATE SET rules=excluded.rules", (chat_id, message.text))
-            context.user_data.pop("v7_state", None)
-            await message.reply_text("✅ Group rules saved.")
+        keyword = state.get("keyword", "").strip().lower()
+        aliases = state.get("aliases", [keyword])
+        context.user_data.pop("v7_state", None)
+        start_button_wizard(context, "filter", chat_id, keyword, reply_text)
+        context.user_data["v7_button"]["aliases"] = aliases
+        await message.reply_text(
+            "✅ Keyword and reply message received.\n\nChoose the button type:",
+            reply_markup=button_type_keyboard("filter"),
+        )
+        return
+    if kind == "group_rules":
+        if not message.text:
+            await message.reply_text("Send group rules as text.")
             return
+        with db() as conn:
+            conn.execute("INSERT INTO chat_rules(chat_id,rules) VALUES(?,?) ON CONFLICT(chat_id) DO UPDATE SET rules=excluded.rules", (chat_id, message.text))
+        context.user_data.pop("v7_state", None)
+        await message.reply_text("✅ Group rules saved.")
+        return
 
     # Button builder wizard stages.
     wizard = context.user_data.get("v7_button")
     if wizard:
-        wizard_chat_id = wizard.get("chat_id")
-        if (
-            not wizard_chat_id
-            or not await is_admin(context, wizard_chat_id, user.id)
-            or not await is_bot_admin(context, wizard_chat_id)
-        ):
-            context.user_data.pop("v7_button", None)
-            await message.reply_text("❌ Button setup stopped: admin access to the selected group/channel is required.")
+    wizard_chat_id = wizard.get("chat_id")
+    if (
+        not wizard_chat_id
+        or not await is_admin(context, wizard_chat_id, user.id)
+        or not await is_bot_admin(context, wizard_chat_id)
+    ):
+        context.user_data.pop("v7_button", None)
+        await message.reply_text("❌ Button setup stopped: admin access to the selected group/channel is required.")
+        return
+    stage = wizard.get("stage")
+    values = wizard["values"]
+    if stage == "name":
+        if not message.text or not message.text.strip():
+            await message.reply_text("Button name cannot be empty.")
             return
-        stage = wizard.get("stage")
-        values = wizard["values"]
-        if stage == "name":
-            if not message.text or not message.text.strip():
-                await message.reply_text("Button name cannot be empty.")
-                return
-            values["name"] = message.text.strip()
-            wizard["stage"] = "data"
-            kind = values.get("type")
-            if kind == "delete":
-                wizard["stage"] = "color"
-                await ask_button_field(message, wizard)
-            else:
-                await ask_button_field(message, wizard)
-            return
-        if stage == "data":
-            if not message.text:
-                await message.reply_text("Please send the required button text or URL.")
-                return
-            data = message.text.strip()
-            kind = values.get("type")
-            if kind == "link" and not re.match(r"^https?://", data, re.I):
-                await message.reply_text("URL must start with http:// or https://")
-                return
-            if kind == "copy" and not 1 <= len(data) <= 256:
-                await message.reply_text("Copy text must contain 1–256 characters.")
-                return
-            values["data"] = data
+        values["name"] = message.text.strip()
+        wizard["stage"] = "data"
+        kind = values.get("type")
+        if kind == "delete":
             wizard["stage"] = "color"
             await ask_button_field(message, wizard)
+        else:
+            await ask_button_field(message, wizard)
+        return
+    if stage == "data":
+        if not message.text:
+            await message.reply_text("Please send the required button text or URL.")
             return
+        data = message.text.strip()
+        kind = values.get("type")
+        if kind == "link" and not re.match(r"^https?://", data, re.I):
+            await message.reply_text("URL must start with http:// or https://")
+            return
+        if kind == "copy" and not 1 <= len(data) <= 256:
+            await message.reply_text("Copy text must contain 1–256 characters.")
+            return
+        values["data"] = data
+        wizard["stage"] = "color"
+        await ask_button_field(message, wizard)
+        return
     # Dynamic personal commands if a matching command is set.
     if message.text and message.text.startswith("/"):
-        command = message.text.split()[0].lstrip("/").split("@")[0].lower()
-        with db() as conn:
-            row = conn.execute("SELECT reply FROM personal_commands WHERE user_id=? AND command=?", (user.id, command)).fetchone()
-        if row:
-            await message.reply_text(row["reply"])
+    command = message.text.split()[0].lstrip("/").split("@")[0].lower()
+    with db() as conn:
+        row = conn.execute("SELECT reply FROM personal_commands WHERE user_id=? AND command=?", (user.id, command)).fetchone()
+    if row:
+        await message.reply_text(row["reply"])
 
 
 # ============================================================
