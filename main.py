@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 34 - AUTO FILTER GROUP/CHANNEL CONNECTION + CHANNEL POST SEARCH
+# VERSION 35 - COMPLETE PAGINATED FILTER PREVIEW + LIVE VIEW LOOKUP
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -58,7 +58,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 34 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 35 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
@@ -714,85 +714,110 @@ async def show_dashboard(query, chat_id):
 
 
 
-def build_filters_preview(chat_id):
-    """Read-only preview of all filters saved for the selected group."""
+def build_filters_preview(chat_id, page=0):
+    """Build a complete, paginated, read-only preview for one selected chat."""
     with db() as conn:
         text_rows = conn.execute(
             "SELECT keyword, reply_text FROM text_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
             (chat_id,),
         ).fetchall()
         button_rows = conn.execute(
-            "SELECT keyword, reply_text, button_text FROM button_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
+            "SELECT keyword, reply_text, button_text, button_url FROM button_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
             (chat_id,),
         ).fetchall()
         custom_buttons = conn.execute(
-            "SELECT keyword, text, button_type FROM button_filter_buttons WHERE chat_id=? ORDER BY keyword COLLATE NOCASE,row_number,id",
+            "SELECT keyword, text, button_type, button_data, color, row_number FROM button_filter_buttons WHERE chat_id=? ORDER BY keyword COLLATE NOCASE,row_number,id",
             (chat_id,),
         ).fetchall()
         media_rows = conn.execute(
-            "SELECT keyword, media_type FROM media_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
+            "SELECT keyword, media_type, caption FROM media_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE",
             (chat_id,),
         ).fetchall()
 
-    total = len(text_rows) + len(button_rows) + len(media_rows)
     lines = [
         f"👁 FILTERS PREVIEW — {get_chat_title(chat_id)}",
         "",
-        f"📊 Total: {total} filters",
+        f"📊 Total: {len(text_rows) + len(button_rows) + len(media_rows)} filters",
         f"🔎 Text: {len(text_rows)}  |  🔘 Button: {len(button_rows)}  |  🎬 Media: {len(media_rows)}",
         "",
         "🔎 TEXT FILTERS",
     ]
     if text_rows:
-        for row in text_rows[:12]:
-            reply = (row["reply_text"] or "").replace("\\n", " ").strip()
-            if len(reply) > 85:
-                reply = reply[:82] + "..."
-            lines.append(f"• {row['keyword']} → {reply or '(empty reply)'}")
-        if len(text_rows) > 12:
-            lines.append(f"…and {len(text_rows) - 12} more")
+        for row in text_rows:
+            lines.extend([f"KEYWORD: {row['keyword']}", f"REPLY: {row['reply_text'] or '(empty reply)'}", ""])
     else:
-        lines.append("• No text filters saved.")
+        lines.append("No text filters saved.")
 
     lines.extend(["", "🔘 BUTTON FILTERS"])
+    custom_by_keyword = {}
+    for item in custom_buttons:
+        custom_by_keyword.setdefault(item["keyword"], []).append(item)
     if button_rows:
-        for row in button_rows[:12]:
-            reply = (row["reply_text"] or "").replace("\\n", " ").strip()
-            if len(reply) > 65:
-                reply = reply[:62] + "..."
-            lines.append(f"• {row['keyword']} → {reply or '(no reply)'}")
-            if row["button_text"]:
-                lines.append(f"  ↳ Button: {row['button_text']}")
-        if len(button_rows) > 12:
-            lines.append(f"…and {len(button_rows) - 12} more")
+        for row in button_rows:
+            lines.extend([
+                f"KEYWORD: {row['keyword']}",
+                f"REPLY: {row['reply_text'] or '(empty reply)'}",
+            ])
+            if row["button_text"] or row["button_url"]:
+                lines.append(f"LEGACY BUTTON: {row['button_text'] or '(no text)'} → {row['button_url'] or '(no URL)'}")
+            for item in custom_by_keyword.get(row["keyword"], []):
+                lines.append(
+                    f"INLINE BUTTON (row {item['row_number']}): {item['text']} | "
+                    f"type={item['button_type']} | data={item['button_data'] or '(empty)'} | "
+                    f"color={item['color'] or 'transparent'}"
+                )
+            lines.append("")
     else:
-        lines.append("• No button filters saved.")
-
-    if custom_buttons:
-        lines.extend(["", "🧩 CUSTOM BUTTONS"])
-        for row in custom_buttons[:16]:
-            lines.append(f"• {row['keyword']} — {row['text']} [{row['button_type']}]")
-        if len(custom_buttons) > 16:
-            lines.append(f"…and {len(custom_buttons) - 16} more")
+        lines.append("No button filters saved.")
 
     lines.extend(["", "🎬 MEDIA FILTERS"])
     if media_rows:
-        for row in media_rows[:12]:
-            lines.append(f"• {row['keyword']} — {row['media_type']}")
-        if len(media_rows) > 12:
-            lines.append(f"…and {len(media_rows) - 12} more")
+        for row in media_rows:
+            lines.extend([
+                f"KEYWORD: {row['keyword']}",
+                f"MEDIA TYPE: {row['media_type']}",
+                f"CAPTION: {row['caption'] or '(no caption)'}",
+                "",
+            ])
     else:
-        lines.append("• No media filters saved.")
+        lines.append("No media filters saved.")
 
-    lines.extend(["", "✅ Preview only. Nothing was changed or deleted."])
-    return "\\n".join(lines)[:3900]
+    # Split long entries safely so no saved reply or button detail is omitted.
+    expanded = []
+    for line in lines:
+        while len(line) > 900:
+            expanded.append(line[:900])
+            line = line[900:]
+        expanded.append(line)
+    pages, current, size = [], [], 0
+    for line in expanded:
+        extra = len(line) + 1
+        if current and size + extra > 3300:
+            pages.append("\n".join(current))
+            current, size = [], 0
+        current.append(line)
+        size += extra
+    if current or not pages:
+        pages.append("\n".join(current))
+    page = max(0, min(int(page), len(pages) - 1))
+    return pages[page], len(pages)
 
 
-def filters_preview_keyboard():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔄 Refresh Preview", callback_data="feature:preview")],
+def filters_preview_keyboard(page=0, total_pages=1):
+    rows = []
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("⬅️ Previous", callback_data=f"feature:preview:{page-1}"))
+    nav.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="feature:preview:noop"))
+    if page + 1 < total_pages:
+        nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"feature:preview:{page+1}"))
+    if nav:
+        rows.append(nav)
+    rows.extend([
+        [InlineKeyboardButton("🔄 Refresh Preview", callback_data=f"feature:preview:{page}")],
         [InlineKeyboardButton("🔙 Back to Dashboard", callback_data="menu:dashboard")],
     ])
+    return InlineKeyboardMarkup(rows)
 
 
 # ============================================================
@@ -2037,9 +2062,17 @@ async def feature_callback(update, context):
             [InlineKeyboardButton("🔙 Back to Dashboard", callback_data="menu:dashboard")],
         ]))
     elif feature == "preview":
+        parts = query.data.split(":")
+        if len(parts) > 2 and parts[2] == "noop":
+            return
+        try:
+            page = int(parts[2]) if len(parts) > 2 else 0
+        except ValueError:
+            page = 0
+        preview_text, total_pages = build_filters_preview(chat_id, page)
         await query.edit_message_text(
-            build_filters_preview(chat_id),
-            reply_markup=filters_preview_keyboard(),
+            preview_text,
+            reply_markup=filters_preview_keyboard(page, total_pages),
         )
     elif feature in ("text", "button", "media"):
         title = {"text": "🔎 TEXT FILTERS", "button": "🔘 BUTTON FILTERS", "media": "🎬 MEDIA FILTERS"}[feature]
@@ -3040,7 +3073,7 @@ def main():
     setup_db()
     application = Application.builder().token(BOT_TOKEN).build()
     register_handlers(application)
-    logger.info("Teach Guru Filter Bot Version 34 is starting...")
+    logger.info("Teach Guru Filter Bot Version 35 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
