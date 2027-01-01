@@ -3147,7 +3147,7 @@ def main():
     setup_db()
     application = Application.builder().token(BOT_TOKEN).post_init(mtproto_post_init).post_shutdown(mtproto_post_shutdown).build()
     register_handlers(application)
-    logger.info("Teach Guru Filter Bot Version 35 is starting...")
+    logger.info("Teach Guru Filter Bot Version 36 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
