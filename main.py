@@ -813,6 +813,51 @@ def build_filters_preview(chat_id, page=0):
     return pages[page], len(pages)
 
 
+async def send_filter_preview_messages(context, user_id, chat_id, page=0):
+    """Send real Telegram-style filter replies in the user private chat."""
+    with db() as conn:
+        text_rows = conn.execute("SELECT keyword, reply_text FROM text_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE", (chat_id,)).fetchall()
+        button_rows = conn.execute("SELECT * FROM button_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE", (chat_id,)).fetchall()
+        media_rows = conn.execute("SELECT * FROM media_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE", (chat_id,)).fetchall()
+    entries = [("text", row) for row in text_rows] + [("button", row) for row in button_rows] + [("media", row) for row in media_rows]
+    page_size = 8
+    total_pages = max(1, (len(entries) + page_size - 1) // page_size)
+    page = max(0, min(int(page), total_pages - 1))
+    selected = entries[page * page_size:(page + 1) * page_size]
+    if not entries:
+        await context.bot.send_message(chat_id=user_id, text=f"👁 FILTER PREVIEW — {get_chat_title(chat_id)}\\n\\nNo filters saved in this chat yet.")
+        return total_pages
+    for kind, row in selected:
+        if kind == "text":
+            await context.bot.send_message(chat_id=user_id, text=row["reply_text"] or "(Empty reply)")
+        elif kind == "button":
+            buttons = load_buttons("button_filter_buttons", chat_id, row["keyword"])
+            if not buttons and row["button_text"] and row["button_url"]:
+                markup = InlineKeyboardMarkup([[InlineKeyboardButton(row["button_text"], url=row["button_url"]) ]])
+            else:
+                markup = buttons_markup(buttons, "fb")
+            await context.bot.send_message(chat_id=user_id, text=row["reply_text"] or "(Empty reply)", reply_markup=markup)
+        else:
+            media_type, file_id = (row["media_type"] or "").lower(), row["file_id"]
+            caption = row["caption"] or None
+            if media_type == "photo":
+                await context.bot.send_photo(chat_id=user_id, photo=file_id, caption=caption)
+            elif media_type == "video":
+                await context.bot.send_video(chat_id=user_id, video=file_id, caption=caption)
+            elif media_type == "document":
+                await context.bot.send_document(chat_id=user_id, document=file_id, caption=caption)
+            elif media_type == "animation":
+                await context.bot.send_animation(chat_id=user_id, animation=file_id, caption=caption)
+            elif media_type == "audio":
+                await context.bot.send_audio(chat_id=user_id, audio=file_id, caption=caption)
+            elif media_type == "voice":
+                await context.bot.send_voice(chat_id=user_id, voice=file_id)
+            elif media_type == "sticker":
+                await context.bot.send_sticker(chat_id=user_id, sticker=file_id)
+            else:
+                await context.bot.send_message(chat_id=user_id, text=caption or f"Unsupported preview media type: {media_type}")
+    return total_pages
+
 def filters_preview_keyboard(page=0, total_pages=1):
     rows = []
     nav = []
@@ -2108,9 +2153,10 @@ async def feature_callback(update, context):
             page = int(parts[2]) if len(parts) > 2 else 0
         except ValueError:
             page = 0
-        preview_text, total_pages = build_filters_preview(chat_id, page)
+        total_pages = await send_filter_preview_messages(context, query.from_user.id, chat_id, page)
+        page = max(0, min(page, total_pages - 1))
         await query.edit_message_text(
-            preview_text,
+            f"👁 FILTER PREVIEW — {get_chat_title(chat_id)}\\n\\nReal Telegram-style replies are shown above.\\nPage {page + 1}/{total_pages}.",
             reply_markup=filters_preview_keyboard(page, total_pages),
         )
     elif feature in ("text", "button", "media"):
