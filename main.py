@@ -546,11 +546,15 @@ def main_keyboard(bot_username="", user_id=None):
         [InlineKeyboardButton("➕ Add me to a Group", url=add_url),
          InlineKeyboardButton("➕ Add me to a Channel", url=channel_url)],
         [InlineKeyboardButton("👥 Select Group", callback_data="menu:groups"),
-         InlineKeyboardButton("📢 Select Channel", callback_data="menu:channels"),
-         InlineKeyboardButton("⚡ Auto Filters", callback_data="menu:autofilters")],
+         InlineKeyboardButton("📢 Select Channel", callback_data="menu:channels")],
     ]
     if user_id == OWNER_ID:
-        rows.append([InlineKeyboardButton("👑 Owner Dashboard", callback_data="owner:dashboard")])
+        rows.append([
+            InlineKeyboardButton("👑 Owner Dashboard", callback_data="owner:dashboard"),
+            InlineKeyboardButton("⚡ Auto Filters", callback_data="menu:autofilters"),
+        ])
+    else:
+        rows.append([InlineKeyboardButton("⚡ Auto Filters", callback_data="menu:autofilters")])
     rows.append([InlineKeyboardButton("📖 Help & Guide", callback_data="menu:help")])
     return InlineKeyboardMarkup(rows)
 
