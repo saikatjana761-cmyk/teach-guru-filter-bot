@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 25 - OWNER-ONLY /ADMIN PROMOTION COMMAND
+# VERSION 34 - AUTO FILTER GROUP/CHANNEL CONNECTION + CHANNEL POST SEARCH
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -58,7 +58,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 24 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 34 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
@@ -97,6 +97,20 @@ def setup_db():
                 chat_type TEXT NOT NULL DEFAULT '',
                 added_by INTEGER DEFAULT 0,
                 bot_is_admin INTEGER DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS auto_filter_links (
+                group_id INTEGER PRIMARY KEY,
+                channel_id INTEGER NOT NULL,
+                linked_by INTEGER DEFAULT 0,
+                created_at INTEGER DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS channel_posts (
+                channel_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                search_text TEXT NOT NULL DEFAULT '',
+                views INTEGER DEFAULT 0,
+                post_url TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(channel_id, message_id)
             );
             CREATE TABLE IF NOT EXISTS user_selection (
                 user_id INTEGER PRIMARY KEY,
@@ -484,6 +498,41 @@ async def track_group_message(update, context):
     active = await is_bot_admin(context, chat.id)
     with db() as conn:
         conn.execute("UPDATE chats SET bot_is_admin=?, bot_is_present=1 WHERE chat_id=?", (int(active), chat.id))
+
+
+async def channel_post_capture(update, context):
+    """Index new channel posts so connected groups can search their captions."""
+    post = update.channel_post or update.edited_channel_post
+    if not post:
+        return
+    chat = post.chat
+    save_chat(chat)
+    parts = [post.text or "", post.caption or ""]
+    if post.document and post.document.file_name:
+        parts.append(post.document.file_name)
+    elif post.video and post.video.file_name:
+        parts.append(post.video.file_name)
+    elif post.audio and post.audio.file_name:
+        parts.append(post.audio.file_name)
+    search_text = " ".join(part.strip() for part in parts if part and part.strip())
+    if not search_text:
+        return
+    if chat.username:
+        post_url = f"https://t.me/{chat.username}/{post.message_id}"
+    else:
+        internal_id = str(chat.id)
+        if internal_id.startswith("-100"):
+            internal_id = internal_id[4:]
+        post_url = f"https://t.me/c/{internal_id}/{post.message_id}"
+    with db() as conn:
+        conn.execute(
+            """INSERT INTO channel_posts(channel_id,message_id,search_text,views,post_url)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(channel_id,message_id) DO UPDATE SET
+                 search_text=excluded.search_text, views=MAX(channel_posts.views,excluded.views),
+                 post_url=excluded.post_url""",
+            (chat.id, post.message_id, search_text[:4000], int(post.views or 0), post_url),
+        )
 
 
 # ============================================================
@@ -1320,6 +1369,25 @@ async def auto_filter_handler(update, context):
                     candidates.append((len(keyword_tokens(alias["alias"])), "button", row))
 
     if not candidates:
+        with db() as conn:
+            link = conn.execute(
+                "SELECT channel_id FROM auto_filter_links WHERE group_id=?",
+                (chat.id,),
+            ).fetchone()
+            posts = conn.execute(
+                "SELECT search_text,views,post_url FROM channel_posts WHERE channel_id=?",
+                (link["channel_id"],),
+            ).fetchall() if link else []
+        query_tokens = set(keyword_tokens(message.text))
+        file_matches = []
+        for post in posts:
+            post_tokens = set(keyword_tokens(post["search_text"]))
+            matched_tokens = len(query_tokens & post_tokens)
+            if matched_tokens and matched_tokens >= max(1, (len(query_tokens) + 1) // 2):
+                file_matches.append((matched_tokens, int(post["views"] or 0), post["post_url"]))
+        if file_matches:
+            _, _, post_url = max(file_matches, key=lambda item: (item[0], item[1]))
+            await message.reply_text(f"📁 Matching file found:\\n{post_url}")
         return
     # Prefer the most specific/longest matching keyword, e.g. "ID STICK" over "ID".
     _, kind, matched = max(candidates, key=lambda item: item[0])
@@ -1772,7 +1840,7 @@ async def menu_callback(update, context):
         keyboard = await chat_selection_keyboard("channel", query.from_user.id, context)
         await query.edit_message_text("📢 Select a Channel:", reply_markup=keyboard)
     elif query.data == "menu:autofilters":
-        await query.edit_message_text("⚡ AUTO FILTERS\n\nThis section is reserved for the upcoming Auto Filters feature.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")]]))
+        await show_auto_filters_menu(query, context)
     elif query.data == "owner:dashboard":
         if query.from_user.id != OWNER_ID:
             await query.edit_message_text("❌ Owner access only.")
@@ -1797,6 +1865,118 @@ async def menu_callback(update, context):
         )
     elif query.data == "menu:help":
         await query.edit_message_text(HELP_TEXT, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Main Menu", callback_data="menu:home")]]))
+
+
+async def show_auto_filters_menu(query, context):
+    user_id = query.from_user.id
+    rows = []
+    for chat in available_chats():
+        if chat["chat_type"] not in ("group", "supergroup"):
+            continue
+        if await is_admin(context, chat["chat_id"], user_id):
+            with db() as conn:
+                linked = conn.execute(
+                    "SELECT channel_id FROM auto_filter_links WHERE group_id=?",
+                    (chat["chat_id"],),
+                ).fetchone()
+            channel_name = get_chat_title(linked["channel_id"]) if linked else "Not connected"
+            rows.append([InlineKeyboardButton(
+                f"👥 {chat['title'][:24]} · {'📢 ' + channel_name[:18] if linked else 'No channel'}",
+                callback_data=f"af:group:{chat['chat_id']}",
+            )])
+    if not rows:
+        rows.append([InlineKeyboardButton("No manageable groups found", callback_data="af:back")])
+    rows.append([InlineKeyboardButton("🔙 Main Menu", callback_data="af:back")])
+    await query.edit_message_text(
+        "⚡ AUTO FILTERS\\n\\nSelect the group where members will search for files:",
+        reply_markup=InlineKeyboardMarkup(rows),
+    )
+
+
+async def auto_filters_callback(update, context):
+    query = update.callback_query
+    await query.answer()
+    parts = query.data.split(":")
+    user_id = query.from_user.id
+    if query.data == "af:back":
+        bot = await context.bot.get_me()
+        await query.edit_message_text(
+            "🤖 Teach Guru Filter Bot\\n\\nSelect a group or channel to manage.",
+            reply_markup=main_keyboard(bot.username, user_id),
+        )
+        return
+    if len(parts) == 3 and parts[1] == "group":
+        try:
+            group_id = int(parts[2])
+        except ValueError:
+            await query.edit_message_text("Invalid group selection.")
+            return
+        if not await is_admin(context, group_id, user_id) or not await is_bot_admin(context, group_id):
+            await query.edit_message_text("❌ You must be a group admin and the bot must be an admin.")
+            return
+        context.user_data["auto_filter_group_id"] = group_id
+        rows = []
+        for chat in available_chats():
+            if chat["chat_type"] != "channel":
+                continue
+            if await is_admin(context, chat["chat_id"], user_id) and await is_bot_admin(context, chat["chat_id"]):
+                rows.append([InlineKeyboardButton(
+                    f"📢 {chat['title'][:45]}",
+                    callback_data=f"af:channel:{chat['chat_id']}",
+                )])
+        with db() as conn:
+            current = conn.execute(
+                "SELECT channel_id FROM auto_filter_links WHERE group_id=?",
+                (group_id,),
+            ).fetchone()
+        if current:
+            rows.append([InlineKeyboardButton("🔌 Disconnect Channel", callback_data="af:unlink")])
+        rows.append([InlineKeyboardButton("🔙 Back", callback_data="af:back")])
+        await query.edit_message_text(
+            f"⚡ AUTO FILTERS\\nGroup: {get_chat_title(group_id)}\\n\\nSelect the channel to connect:",
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+        return
+    if len(parts) == 3 and parts[1] == "channel":
+        try:
+            channel_id = int(parts[2])
+        except ValueError:
+            await query.edit_message_text("Invalid channel selection.")
+            return
+        group_id = context.user_data.get("auto_filter_group_id")
+        if not group_id or not await is_admin(context, group_id, user_id):
+            await query.edit_message_text("Select the group again.")
+            return
+        if not await is_admin(context, channel_id, user_id) or not await is_bot_admin(context, channel_id):
+            await query.edit_message_text("❌ You and the bot must be channel administrators.")
+            return
+        with db() as conn:
+            conn.execute(
+                """INSERT INTO auto_filter_links(group_id,channel_id,linked_by,created_at)
+                   VALUES(?,?,?,?) ON CONFLICT(group_id) DO UPDATE SET
+                   channel_id=excluded.channel_id, linked_by=excluded.linked_by,
+                   created_at=excluded.created_at""",
+                (group_id, channel_id, user_id, int(time.time())),
+            )
+        await query.edit_message_text(
+            f"✅ Channel connected.\\n\\nGroup: {get_chat_title(group_id)}\\nChannel: {get_chat_title(channel_id)}\\n\\nNew channel posts will be indexed for searches. Posts made before connection may not be available.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Auto Filters", callback_data="menu:autofilters")],
+                [InlineKeyboardButton("🏠 Main Menu", callback_data="af:back")],
+            ]),
+        )
+        return
+    if query.data == "af:unlink":
+        group_id = context.user_data.get("auto_filter_group_id")
+        if not group_id or not await is_admin(context, group_id, user_id):
+            await query.edit_message_text("Select the group again.")
+            return
+        with db() as conn:
+            conn.execute("DELETE FROM auto_filter_links WHERE group_id=?", (group_id,))
+        await query.edit_message_text(
+            f"✅ Channel disconnected from {get_chat_title(group_id)}.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Auto Filters", callback_data="menu:autofilters")]]),
+        )
 
 
 async def choose_chat_callback(update, context):
@@ -2815,6 +2995,7 @@ def register_handlers(application):
         application.add_handler(CommandHandler(command, callback))
 
     # Callback routing
+    application.add_handler(CallbackQueryHandler(auto_filters_callback, pattern=r"^af:"))
     application.add_handler(CallbackQueryHandler(broadcast_callback, pattern=r"^broadcast:"))
     application.add_handler(CallbackQueryHandler(choose_chat_callback, pattern=r"^selectchat:"))
     application.add_handler(CallbackQueryHandler(filter_action_callback, pattern=r"^action:"))
@@ -2834,6 +3015,7 @@ def register_handlers(application):
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^(menu:|owner:)"))
 
     # Chat lifecycle and group message listeners
+    application.add_handler(MessageHandler(filters.ALL, channel_post_capture), group=-1)
     application.add_handler(ChatMemberHandler(my_chat_member_update, ChatMemberHandler.MY_CHAT_MEMBER))
     application.add_handler(ChatJoinRequestHandler(handle_join_request))
     application.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, new_member_welcome))
@@ -2854,7 +3036,7 @@ def main():
     setup_db()
     application = Application.builder().token(BOT_TOKEN).build()
     register_handlers(application)
-    logger.info("Teach Guru Filter Bot Version 25 is starting...")
+    logger.info("Teach Guru Filter Bot Version 34 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
