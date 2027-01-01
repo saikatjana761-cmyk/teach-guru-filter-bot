@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 35 - COMPLETE PAGINATED FILTER PREVIEW + LIVE VIEW LOOKUP
+# VERSION 36 - COMPLETE FILTER PREVIEW + MTProto LIVE VIEW LOOKUP
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -33,6 +33,11 @@ from telegram.ext import (
     filters,
 )
 
+try:
+    from pyrogram import Client as PyrogramClient
+except ImportError:
+    PyrogramClient = None
+
 
 try:
     from telegram import CopyTextButton
@@ -53,12 +58,17 @@ SPAM_MAX_MESSAGES = 6
 SPAM_WINDOW_SECONDS = 5
 SPAM_MUTE_SECONDS = 60
 
+API_ID = os.getenv("API_ID", "").strip()
+API_HASH = os.getenv("API_HASH", "").strip()
+SESSION_STRING = os.getenv("SESSION_STRING", "").strip()
+user_mtproto_client = None
+
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 35 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 36 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
@@ -1413,8 +1423,37 @@ async def auto_filter_handler(update, context):
             post_tokens = set(keyword_tokens(post["search_text"]))
             matched_tokens = len(query_tokens & post_tokens)
             if matched_tokens and matched_tokens >= max(1, (len(query_tokens) + 1) // 2):
-                file_matches.append((matched_tokens, int(post["views"] or 0), post["post_url"]))
+                file_matches.append((matched_tokens, int(post["views"] or 0), int(post["post_url"].rstrip("/").split("/")[-1]), post["post_url"]))
         if file_matches:
+            # Refresh matching post views through the authenticated MTProto
+            # assistant account. Bot API view values are only snapshots.
+            if user_mtproto_client is not None:
+                try:
+                    channel_id = link["channel_id"] if link else None
+                    message_ids = list(dict.fromkeys(item[2] for item in file_matches))
+                    if channel_id and message_ids:
+                        live_messages = await user_mtproto_client.get_messages(
+                            channel_id, message_ids=message_ids
+                        )
+                        if not isinstance(live_messages, list):
+                            live_messages = [live_messages]
+                        live_views = {
+                            item.id: int(item.views or 0)
+                            for item in live_messages if item and getattr(item, "id", None)
+                        }
+                        refreshed = []
+                        for score, old_views, post_id, post_url in file_matches:
+                            views = live_views.get(post_id, old_views)
+                            refreshed.append((score, views, post_url))
+                            if post_id in live_views:
+                                with db() as conn:
+                                    conn.execute(
+                                        "UPDATE channel_posts SET views=? WHERE channel_id=? AND message_id=?",
+                                        (views, channel_id, post_id),
+                                    )
+                        file_matches = refreshed
+                except Exception as exc:
+                    logger.warning("Live channel view refresh failed: %s", type(exc).__name__)
             _, _, post_url = max(file_matches, key=lambda item: (item[0], item[1]))
             await message.reply_text(f"📁 Matching file found:\\n{post_url}")
         return
@@ -2051,7 +2090,7 @@ async def feature_callback(update, context):
     if not await is_bot_admin(context, chat_id):
         await query.edit_message_text("⚠️ Bot must be administrator.")
         return
-    feature = query.data.split(":", 1)[1]
+    feature = query.data.split(":")[1]
     if feature == "filters":
         await query.edit_message_text("🗂 FILTERS\n\nChoose a filter section:", reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("🔎 Text Filters", callback_data="feature:text")],
@@ -3067,11 +3106,46 @@ def register_handlers(application):
 # MAIN
 # ============================================================
 
+async def mtproto_post_init(application):
+    """Start the optional assistant account used for live channel view counts."""
+    global user_mtproto_client
+    if not (API_ID and API_HASH and SESSION_STRING):
+        logger.warning("MTProto assistant is not configured; stored view snapshots will be used.")
+        return
+    if PyrogramClient is None:
+        logger.error("Pyrogram is not installed; live view ranking is unavailable.")
+        return
+    try:
+        user_mtproto_client = PyrogramClient(
+            "teach_guru_assistant",
+            api_id=int(API_ID),
+            api_hash=API_HASH,
+            session_string=SESSION_STRING,
+            in_memory=True,
+        )
+        await user_mtproto_client.start()
+        logger.info("MTProto assistant account connected for live channel view lookup.")
+    except Exception as exc:
+        user_mtproto_client = None
+        logger.exception("MTProto assistant startup failed: %s", type(exc).__name__)
+
+
+async def mtproto_post_shutdown(application):
+    global user_mtproto_client
+    if user_mtproto_client is not None:
+        try:
+            await user_mtproto_client.stop()
+        except Exception as exc:
+            logger.warning("MTProto assistant shutdown issue: %s", type(exc).__name__)
+        finally:
+            user_mtproto_client = None
+
+
 def main():
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN is missing. Set BOT_TOKEN in hosting environment.")
     setup_db()
-    application = Application.builder().token(BOT_TOKEN).build()
+    application = Application.builder().token(BOT_TOKEN).post_init(mtproto_post_init).post_shutdown(mtproto_post_shutdown).build()
     register_handlers(application)
     logger.info("Teach Guru Filter Bot Version 35 is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
