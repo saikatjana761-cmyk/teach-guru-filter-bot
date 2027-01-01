@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 36 - COMPLETE FILTER PREVIEW + MTProto LIVE VIEW LOOKUP
+# VERSION 37 - REAL TELEGRAM-STYLE PRIVATE FILTER PREVIEW
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -68,7 +68,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 36 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 37 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
@@ -825,7 +825,7 @@ async def send_filter_preview_messages(context, user_id, chat_id, page=0):
     page = max(0, min(int(page), total_pages - 1))
     selected = entries[page * page_size:(page + 1) * page_size]
     if not entries:
-        await context.bot.send_message(chat_id=user_id, text=f"👁 FILTER PREVIEW — {get_chat_title(chat_id)}\\n\\nNo filters saved in this chat yet.")
+        await context.bot.send_message(chat_id=user_id, text=f"👁 FILTER PREVIEW — {get_chat_title(chat_id)}\n\nNo filters saved in this chat yet.")
         return total_pages
     for kind, row in selected:
         if kind == "text":
@@ -1500,7 +1500,7 @@ async def auto_filter_handler(update, context):
                 except Exception as exc:
                     logger.warning("Live channel view refresh failed: %s", type(exc).__name__)
             _, _, post_url = max(file_matches, key=lambda item: (item[0], item[1]))
-            await message.reply_text(f"📁 Matching file found:\\n{post_url}")
+            await message.reply_text(f"📁 Matching file found:\n{post_url}")
         return
     # Prefer the most specific/longest matching keyword, e.g. "ID STICK" over "ID".
     _, kind, matched = max(candidates, key=lambda item: item[0])
@@ -1973,7 +1973,7 @@ async def menu_callback(update, context):
             return
         context.user_data.pop("broadcast_state", None)
         await query.edit_message_text(
-            "📢 BROADCAST CENTER\\n\\nChoose what you want to send to all chats where the bot is registered.",
+            "📢 BROADCAST CENTER\n\nChoose what you want to send to all chats where the bot is registered.",
             reply_markup=broadcast_menu_keyboard(),
         )
     elif query.data == "menu:help":
@@ -2001,7 +2001,7 @@ async def show_auto_filters_menu(query, context):
         rows.append([InlineKeyboardButton("No manageable groups found", callback_data="af:back")])
     rows.append([InlineKeyboardButton("🔙 Main Menu", callback_data="af:back")])
     await query.edit_message_text(
-        "⚡ AUTO FILTERS\\n\\nSelect the group where members will search for files:",
+        "⚡ AUTO FILTERS\n\nSelect the group where members will search for files:",
         reply_markup=InlineKeyboardMarkup(rows),
     )
 
@@ -2014,7 +2014,7 @@ async def auto_filters_callback(update, context):
     if query.data == "af:back":
         bot = await context.bot.get_me()
         await query.edit_message_text(
-            "🤖 Teach Guru Filter Bot\\n\\nSelect a group or channel to manage.",
+            "🤖 Teach Guru Filter Bot\n\nSelect a group or channel to manage.",
             reply_markup=main_keyboard(bot.username, user_id),
         )
         return
@@ -2046,7 +2046,7 @@ async def auto_filters_callback(update, context):
             rows.append([InlineKeyboardButton("🔌 Disconnect Channel", callback_data="af:unlink")])
         rows.append([InlineKeyboardButton("🔙 Back", callback_data="af:back")])
         await query.edit_message_text(
-            f"⚡ AUTO FILTERS\\nGroup: {get_chat_title(group_id)}\\n\\nSelect the channel to connect:",
+            f"⚡ AUTO FILTERS\nGroup: {get_chat_title(group_id)}\n\nSelect the channel to connect:",
             reply_markup=InlineKeyboardMarkup(rows),
         )
         return
@@ -2072,7 +2072,7 @@ async def auto_filters_callback(update, context):
                 (group_id, channel_id, user_id, int(time.time())),
             )
         await query.edit_message_text(
-            f"✅ Channel connected.\\n\\nGroup: {get_chat_title(group_id)}\\nChannel: {get_chat_title(channel_id)}\\n\\nNew channel posts will be indexed for searches. Posts made before connection may not be available.",
+            f"✅ Channel connected.\n\nGroup: {get_chat_title(group_id)}\nChannel: {get_chat_title(channel_id)}\n\nNew channel posts will be indexed for searches. Posts made before connection may not be available.",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔙 Auto Filters", callback_data="menu:autofilters")],
                 [InlineKeyboardButton("🏠 Main Menu", callback_data="af:back")],
@@ -2156,7 +2156,7 @@ async def feature_callback(update, context):
         total_pages = await send_filter_preview_messages(context, query.from_user.id, chat_id, page)
         page = max(0, min(page, total_pages - 1))
         await query.edit_message_text(
-            f"👁 FILTER PREVIEW — {get_chat_title(chat_id)}\\n\\nReal Telegram-style replies are shown above.\\nPage {page + 1}/{total_pages}.",
+            f"👁 FILTER PREVIEW — {get_chat_title(chat_id)}\n\nReal Telegram-style replies are shown above.\nPage {page + 1}/{total_pages}.",
             reply_markup=filters_preview_keyboard(page, total_pages),
         )
     elif feature in ("text", "button", "media"):
@@ -2427,7 +2427,7 @@ async def setting_callback(update, context):
         set_setting(chat_id, "approval_mode", value)
         state = "ON" if value else "OFF"
         await query.edit_message_text(
-            f"✅ Join Request Auto Approval is now {state}.\\n\\nWhen ON, new join requests in this group/channel will be approved automatically.",
+            f"✅ Join Request Auto Approval is now {state}.\n\nWhen ON, new join requests in this group/channel will be approved automatically.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Group Settings", callback_data="feature:settings")]])
         )
     elif query.data == "setting:rules":
