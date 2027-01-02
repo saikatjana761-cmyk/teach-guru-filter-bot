@@ -826,8 +826,8 @@ async def send_filter_preview_messages(context, user_id, chat_id, page=0):
     total_pages = max(1, (len(entries) + page_size - 1) // page_size)
     page = max(0, min(int(page), total_pages - 1))
     selected = entries[page * page_size:(page + 1) * page_size]
-    body = "No filters saved in this chat yet." if not entries else "\\n".join(f"{icon} {keyword}" for icon, keyword in selected)
-    await context.bot.send_message(chat_id=user_id, text=f"👁 FILTER KEYWORDS — {get_chat_title(chat_id)}\\n\\n{body}\\n\\nSend any keyword above in this private chat to test its saved reply.\\nPage {page + 1}/{total_pages}.")
+    body = "No filters saved in this chat yet." if not entries else "\n".join(f"{icon} {keyword}" for icon, keyword in selected)
+    await context.bot.send_message(chat_id=user_id, text=f"👁 FILTER KEYWORDS — {get_chat_title(chat_id)}\n\n{body}\n\nSend any keyword above in this private chat to test its saved reply.\nPage {page + 1}/{total_pages}.")
     return total_pages
 
 def filters_preview_keyboard(page=0, total_pages=1):
