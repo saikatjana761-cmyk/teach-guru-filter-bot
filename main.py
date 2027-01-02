@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 38 - KEYWORD LIST + PRIVATE FILTER TESTING
+# VERSION 39 - APK FILENAME KEYWORD MATCHING
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -68,7 +68,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 38 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 39 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
@@ -1383,7 +1383,9 @@ async def list_media_filters(update, context):
 def keyword_tokens(value):
     value = (value or "").lower()
     value = value.replace("আইডি", " id ").replace("आईडी", " id ").replace("آئی ڈی", " id ")
-    return re.findall(r"[a-z0-9_]+|[\u0980-\u09ff]+|[\u0900-\u097f]+", value)
+    # APK filenames commonly join words with underscores or hyphens, e.g. KING_FIGHTER_2_ar_Yash.apk.
+    value = re.sub(r"[_-]+", " ", value)
+    return re.findall(r"[a-z0-9]+|[\\u0980-\\u09ff]+|[\\u0900-\\u097f]+", value)
 
 
 def phrase_occurs(keyword, message_text):
