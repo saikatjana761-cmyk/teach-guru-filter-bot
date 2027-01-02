@@ -814,7 +814,8 @@ def build_filters_preview(chat_id, page=0):
 
 
 async def send_filter_preview_messages(context, user_id, chat_id, page=0):
-    """Show saved keywords only; users can test each keyword by typing it privately."""
+    """Show the central master-filter keywords used by group auto-replies."""
+    chat_id = MASTER_FILTER_GROUP_ID
     with db() as conn:
         text_rows = conn.execute("SELECT keyword FROM text_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE", (chat_id,)).fetchall()
         button_rows = conn.execute("SELECT keyword FROM button_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE", (chat_id,)).fetchall()
@@ -1400,9 +1401,8 @@ async def auto_filter_handler(update, context):
         return
     is_private_test = chat.type == ChatType.PRIVATE
     if is_private_test:
-        source_chat_id = get_user_selection(user.id) if user else None
-        if not source_chat_id:
-            return
+        # Private keyword testing uses the same central filter source as group auto-replies.
+        source_chat_id = MASTER_FILTER_GROUP_ID
     elif chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         if not get_setting(chat.id, "auto_filter", 1):
             return
