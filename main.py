@@ -1385,7 +1385,7 @@ def keyword_tokens(value):
     value = value.replace("আইডি", " id ").replace("आईडी", " id ").replace("آئی ڈی", " id ")
     # APK filenames commonly join words with underscores or hyphens, e.g. KING_FIGHTER_2_ar_Yash.apk.
     value = re.sub(r"[_-]+", " ", value)
-    return re.findall(r"[a-z0-9]+|[\\u0980-\\u09ff]+|[\\u0900-\\u097f]+", value)
+    return re.findall(r"[a-z0-9]+|[\u0980-\u09ff]+|[\u0900-\u097f]+", value)
 
 
 def phrase_occurs(keyword, message_text):
