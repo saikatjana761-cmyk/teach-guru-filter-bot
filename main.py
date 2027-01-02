@@ -1,6 +1,6 @@
 # ============================================================
 # TEACH GURU FILTER BOT
-# VERSION 37 - REAL TELEGRAM-STYLE PRIVATE FILTER PREVIEW
+# VERSION 38 - KEYWORD LIST + PRIVATE FILTER TESTING
 # ============================================================
 # Compatible with python-telegram-bot 21.x / 22.x
 # Keep BOT_TOKEN and OWNER_ID in hosting environment variables.
@@ -68,7 +68,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("TeachGuruFilterBot")
-logger.info("Teach Guru Filter Bot Version 37 configuration loaded.")
+logger.info("Teach Guru Filter Bot Version 38 configuration loaded.")
 spam_tracker = defaultdict(deque)
 
 
