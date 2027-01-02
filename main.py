@@ -814,48 +814,20 @@ def build_filters_preview(chat_id, page=0):
 
 
 async def send_filter_preview_messages(context, user_id, chat_id, page=0):
-    """Send real Telegram-style filter replies in the user private chat."""
+    """Show saved keywords only; users can test each keyword by typing it privately."""
     with db() as conn:
-        text_rows = conn.execute("SELECT keyword, reply_text FROM text_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE", (chat_id,)).fetchall()
-        button_rows = conn.execute("SELECT * FROM button_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE", (chat_id,)).fetchall()
-        media_rows = conn.execute("SELECT * FROM media_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE", (chat_id,)).fetchall()
-    entries = [("text", row) for row in text_rows] + [("button", row) for row in button_rows] + [("media", row) for row in media_rows]
-    page_size = 8
+        text_rows = conn.execute("SELECT keyword FROM text_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE", (chat_id,)).fetchall()
+        button_rows = conn.execute("SELECT keyword FROM button_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE", (chat_id,)).fetchall()
+        media_rows = conn.execute("SELECT keyword FROM media_filters WHERE chat_id=? ORDER BY keyword COLLATE NOCASE", (chat_id,)).fetchall()
+        alias_rows = conn.execute("SELECT alias, keyword FROM button_filter_aliases WHERE chat_id=? ORDER BY alias COLLATE NOCASE", (chat_id,)).fetchall()
+    entries = [("🔎", row["keyword"]) for row in text_rows] + [("🔘", row["keyword"]) for row in button_rows] + [("🎬", row["keyword"]) for row in media_rows]
+    entries += [("↳", row["alias"] + " → " + row["keyword"]) for row in alias_rows]
+    page_size = 30
     total_pages = max(1, (len(entries) + page_size - 1) // page_size)
     page = max(0, min(int(page), total_pages - 1))
     selected = entries[page * page_size:(page + 1) * page_size]
-    if not entries:
-        await context.bot.send_message(chat_id=user_id, text=f"👁 FILTER PREVIEW — {get_chat_title(chat_id)}\n\nNo filters saved in this chat yet.")
-        return total_pages
-    for kind, row in selected:
-        if kind == "text":
-            await context.bot.send_message(chat_id=user_id, text=row["reply_text"] or "(Empty reply)")
-        elif kind == "button":
-            buttons = load_buttons("button_filter_buttons", chat_id, row["keyword"])
-            if not buttons and row["button_text"] and row["button_url"]:
-                markup = InlineKeyboardMarkup([[InlineKeyboardButton(row["button_text"], url=row["button_url"]) ]])
-            else:
-                markup = buttons_markup(buttons, "fb")
-            await context.bot.send_message(chat_id=user_id, text=row["reply_text"] or "(Empty reply)", reply_markup=markup)
-        else:
-            media_type, file_id = (row["media_type"] or "").lower(), row["file_id"]
-            caption = row["caption"] or None
-            if media_type == "photo":
-                await context.bot.send_photo(chat_id=user_id, photo=file_id, caption=caption)
-            elif media_type == "video":
-                await context.bot.send_video(chat_id=user_id, video=file_id, caption=caption)
-            elif media_type == "document":
-                await context.bot.send_document(chat_id=user_id, document=file_id, caption=caption)
-            elif media_type == "animation":
-                await context.bot.send_animation(chat_id=user_id, animation=file_id, caption=caption)
-            elif media_type == "audio":
-                await context.bot.send_audio(chat_id=user_id, audio=file_id, caption=caption)
-            elif media_type == "voice":
-                await context.bot.send_voice(chat_id=user_id, voice=file_id)
-            elif media_type == "sticker":
-                await context.bot.send_sticker(chat_id=user_id, sticker=file_id)
-            else:
-                await context.bot.send_message(chat_id=user_id, text=caption or f"Unsupported preview media type: {media_type}")
+    body = "No filters saved in this chat yet." if not entries else "\\n".join(f"{icon} {keyword}" for icon, keyword in selected)
+    await context.bot.send_message(chat_id=user_id, text=f"👁 FILTER KEYWORDS — {get_chat_title(chat_id)}\\n\\n{body}\\n\\nSend any keyword above in this private chat to test its saved reply.\\nPage {page + 1}/{total_pages}.")
     return total_pages
 
 def filters_preview_keyboard(page=0, total_pages=1):
@@ -1423,12 +1395,20 @@ def phrase_occurs(keyword, message_text):
 
 
 async def auto_filter_handler(update, context):
-    message, chat = update.effective_message, update.effective_chat
-    if not message or not chat or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP) or not message.text:
+    message, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    if not message or not chat or not message.text:
         return
-    if not get_setting(chat.id, "auto_filter", 1):
+    is_private_test = chat.type == ChatType.PRIVATE
+    if is_private_test:
+        source_chat_id = get_user_selection(user.id) if user else None
+        if not source_chat_id:
+            return
+    elif chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        if not get_setting(chat.id, "auto_filter", 1):
+            return
+        source_chat_id = MASTER_FILTER_GROUP_ID
+    else:
         return
-    source_chat_id = MASTER_FILTER_GROUP_ID
     with db() as conn:
         text_rows = conn.execute("SELECT keyword, reply_text FROM text_filters WHERE chat_id=?", (source_chat_id,)).fetchall()
         button_rows = conn.execute("SELECT * FROM button_filters WHERE chat_id=?", (source_chat_id,)).fetchall()
@@ -1453,6 +1433,8 @@ async def auto_filter_handler(update, context):
                     candidates.append((len(keyword_tokens(alias["alias"])), "button", row))
 
     if not candidates:
+        if is_private_test:
+            return
         with db() as conn:
             link = conn.execute(
                 "SELECT channel_id FROM auto_filter_links WHERE group_id=?",
